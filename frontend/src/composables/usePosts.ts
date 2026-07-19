@@ -1,0 +1,147 @@
+/**
+ * usePosts — Composable for Publication and Scheduling API calls.
+ *
+ * Key rule: The frontend NEVER sets a post status to 'scheduled', 'published',
+ * or 'failed' directly. It only creates drafts and calls schedule().
+ * All status transitions come from the API response.
+ */
+
+import apiClient from '@/lib/apiClient'
+import { useApi } from '@/composables/useApi'
+import { usePostStore } from '@/stores/postStore'
+import type {
+  Publication,
+  ScheduledPost,
+  PaginatedResponse,
+  AiGeneratePayload,
+  AiGenerateResponse,
+} from '@/types'
+
+export function usePosts(workspaceId: number) {
+  const postStore = usePostStore()
+  const { loading, error, fieldErrors, execute } = useApi<PaginatedResponse<Publication>>()
+  const { execute: executeSingle } = useApi<{ message: string; publication: Publication }>()
+  const { execute: executeSchedule } = useApi<{ message: string; scheduled_post: ScheduledPost }>()
+  const { loading: loadingAi, error: aiError, execute: executeAi } = useApi<AiGenerateResponse>()
+
+  const base = `/workspaces/${workspaceId}`
+
+  // ─── Publications ─────────────────────────────────────────────────────────
+
+  async function fetchPublications(page = 1) {
+    const result = await execute(() => apiClient.get(`${base}/publications`, { params: { page } }))
+    if (result) {
+      postStore.setPagination(result)
+    }
+    return result
+  }
+
+  async function createDraft(payload: {
+    body: string
+    title?: string
+    platform?: string
+    social_account_id?: number
+    content_strategy_id?: number
+    media_urls?: string[]
+  }) {
+    // Enforces the rule: only 'draft' status is allowed on creation
+    const result = await executeSingle(() =>
+      apiClient.post(`${base}/publications`, { ...payload, status: 'draft' }),
+    )
+    if (result) {
+      postStore.addPost(result.publication)
+    }
+    return result?.publication ?? null
+  }
+
+  async function updatePost(
+    id: number,
+    payload: Partial<Pick<Publication, 'body' | 'title' | 'media_urls' | 'platform'>>,
+  ) {
+    const result = await executeSingle(() =>
+      apiClient.put(`${base}/publications/${id}`, payload),
+    )
+    if (result) {
+      postStore.updatePost(result.publication)
+    }
+    return result?.publication ?? null
+  }
+
+  async function deletePost(id: number) {
+    const { execute: executeDelete } = useApi<{ message: string }>()
+    const result = await executeDelete(() =>
+      apiClient.delete(`${base}/publications/${id}`),
+    )
+    if (result) {
+      postStore.removePost(id)
+    }
+    return !!result
+  }
+
+  // ─── Scheduling ───────────────────────────────────────────────────────────
+  // Sends the schedule request to Laravel — does NOT block the UI.
+  // Laravel enqueues a DispatchToN8nJob that fires at the correct time.
+  // The frontend is never told about n8n.
+
+  async function schedulePost(payload: {
+    publication_id: number
+    social_account_id: number
+    scheduled_at: string // ISO 8601 datetime string
+  }) {
+    const result = await executeSchedule(() =>
+      apiClient.post(`${base}/scheduled-posts`, payload),
+    )
+    if (result) {
+      // Update the local publication status to 'scheduled'
+      postStore.updatePostStatus(payload.publication_id, 'scheduled')
+    }
+    return result?.scheduled_post ?? null
+  }
+
+  async function cancelScheduledPost(scheduledPostId: number, publicationId: number) {
+    const { execute: executeCancel } = useApi<{ message: string }>()
+    const result = await executeCancel(() =>
+      apiClient.delete(`${base}/scheduled-posts/${scheduledPostId}`),
+    )
+    if (result) {
+      postStore.updatePostStatus(publicationId, 'draft')
+    }
+    return !!result
+  }
+
+  // ─── AI Generation ────────────────────────────────────────────────────────
+  // Sends the generation request to Laravel. Laravel proxies to n8n.
+  // The frontend has zero knowledge of n8n's existence.
+
+  async function generateWithAi(payload: AiGeneratePayload) {
+    return await executeAi(() =>
+      apiClient.post(`${base}/ai/generate`, payload),
+    )
+  }
+
+  async function improveText(payload: {
+    text: string
+    instruction?: string
+    platform?: string
+  }) {
+    return await executeAi(() =>
+      apiClient.post(`${base}/ai/improve`, payload),
+    )
+  }
+
+  return {
+    loading,
+    loadingAi,
+    error,
+    aiError,
+    fieldErrors,
+    fetchPublications,
+    createDraft,
+    updatePost,
+    deletePost,
+    schedulePost,
+    cancelScheduledPost,
+    generateWithAi,
+    improveText,
+  }
+}

@@ -3,13 +3,77 @@
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\WorkspaceController;
+use App\Http\Controllers\Api\BrandProfileController;
+use App\Http\Controllers\Api\SocialAccountController;
+use App\Http\Controllers\Api\ContentStrategyController;
+use App\Http\Controllers\Api\AiController;
+use App\Http\Controllers\Api\PublicationController;
+use App\Http\Controllers\Api\SchedulingController;
 
+// ─── Auth (public) ───────────────────────────────────────────────────────────
 Route::post('/register', [AuthController::class, 'register']);
-Route::post('/login', [AuthController::class, 'login']);
+Route::post('/login',    [AuthController::class, 'login']);
 
+// ─── n8n Webhook callback (public, secured by secret header) ─────────────────
+Route::post('/n8n/webhook', [AiController::class, 'webhook']);
+
+// ─── Protected routes ────────────────────────────────────────────────────────
 Route::middleware('auth:sanctum')->group(function () {
-    Route::get('/user', [AuthController::class, 'user']);
+
+    // Module 1 – Auth
+    Route::get('/user',    [AuthController::class, 'user']);
     Route::post('/logout', [AuthController::class, 'logout']);
 
+    // Module 2 – Workspaces
     Route::apiResource('workspaces', WorkspaceController::class);
+
+    // Module 3 – Brand Profile (one per workspace)
+    Route::prefix('workspaces/{workspaceId}/brand-profile')->group(function () {
+        Route::get('/',    [BrandProfileController::class, 'show']);
+        Route::post('/',   [BrandProfileController::class, 'upsert']);
+        Route::put('/',    [BrandProfileController::class, 'upsert']);
+        Route::delete('/', [BrandProfileController::class, 'destroy']);
+    });
+
+    // Module 4 – Social Accounts
+    Route::prefix('workspaces/{workspaceId}/social-accounts')->group(function () {
+        Route::get('/',        [SocialAccountController::class, 'index']);
+        Route::post('/',       [SocialAccountController::class, 'store']);
+        Route::get('/{id}',    [SocialAccountController::class, 'show']);
+        Route::put('/{id}',    [SocialAccountController::class, 'update']);
+        Route::delete('/{id}', [SocialAccountController::class, 'destroy']);
+    });
+
+    // Module 5 – Content Strategy
+    Route::prefix('workspaces/{workspaceId}/content-strategies')->group(function () {
+        Route::get('/',        [ContentStrategyController::class, 'index']);
+        Route::post('/',       [ContentStrategyController::class, 'store']);
+        Route::get('/{id}',    [ContentStrategyController::class, 'show']);
+        Route::put('/{id}',    [ContentStrategyController::class, 'update']);
+        Route::delete('/{id}', [ContentStrategyController::class, 'destroy']);
+    });
+
+    // Module 6 – AI (n8n)
+    Route::prefix('workspaces/{workspaceId}/ai')->group(function () {
+        Route::post('/generate', [AiController::class, 'generate']);
+        Route::post('/improve',  [AiController::class, 'improve']);
+    });
+
+    // Module 7 – Publications
+    Route::prefix('workspaces/{workspaceId}/publications')->group(function () {
+        Route::get('/',        [PublicationController::class, 'index']);
+        Route::post('/',       [PublicationController::class, 'store']);
+        Route::get('/{id}',    [PublicationController::class, 'show']);
+        Route::put('/{id}',    [PublicationController::class, 'update']);
+        Route::delete('/{id}', [PublicationController::class, 'destroy']);
+    });
+
+    // Module 8 – Scheduling
+    Route::prefix('workspaces/{workspaceId}/scheduled-posts')->group(function () {
+        Route::get('/',        [SchedulingController::class, 'index']);
+        Route::post('/',       [SchedulingController::class, 'store']);
+        Route::get('/{id}',    [SchedulingController::class, 'show']);
+        Route::put('/{id}',    [SchedulingController::class, 'update']);
+        Route::delete('/{id}', [SchedulingController::class, 'destroy']);
+    });
 });

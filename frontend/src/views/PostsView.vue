@@ -1,0 +1,360 @@
+<template>
+  <AppLayout :page-title="`Posts — ${workspaceStore.activeWorkspace?.name ?? ''}`">
+    <template #header-actions>
+      <button class="btn btn-primary" id="new-post-btn" @click="openCreate">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        New Post
+      </button>
+    </template>
+
+    <div class="animate-fade-in">
+      <!-- Status tabs -->
+      <div class="flex items-center justify-between mb-20">
+        <div class="tabs" style="width:auto; flex:none;">
+          <button
+            v-for="tab in tabs"
+            :key="tab.key"
+            :id="`tab-${tab.key}`"
+            class="tab-btn"
+            :class="{ active: activeTab === tab.key }"
+            @click="activeTab = tab.key"
+          >
+            {{ tab.label }}
+            <span
+              v-if="tabCount(tab.key) > 0"
+              style="background:var(--accent-subtle); color:var(--accent-light); border-radius:99px; padding:1px 7px; font-size:11px; margin-left:4px;"
+            >{{ tabCount(tab.key) }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Loading -->
+      <div v-if="loading" class="loading-overlay">
+        <div class="spinner spinner-lg"></div>
+      </div>
+
+      <!-- Error -->
+      <div v-else-if="error" class="alert alert-error mb-16">{{ error }}</div>
+
+      <!-- Empty state -->
+      <div v-else-if="filteredPosts.length === 0" class="empty-state">
+        <div class="empty-state__icon">
+          <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="var(--accent-light)" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/></svg>
+        </div>
+        <div class="empty-state__title">No {{ activeTab === 'all' ? '' : activeTab }} posts</div>
+        <div class="empty-state__desc">{{ emptyDesc }}</div>
+        <button v-if="activeTab === 'all' || activeTab === 'draft'" class="btn btn-primary" @click="openCreate">
+          Create your first post
+        </button>
+      </div>
+
+      <!-- Posts grid -->
+      <div v-else style="display:flex; flex-direction:column; gap:12px;">
+        <div
+          v-for="post in filteredPosts"
+          :key="post.id"
+          class="post-card"
+        >
+          <div class="post-card__header">
+            <div class="post-card__meta">
+              <span v-if="post.platform" :class="['platform-badge', post.platform]">
+                {{ platformLabel(post.platform) }}
+              </span>
+              <span :class="['badge', `badge-${post.status}`]">{{ post.status }}</span>
+              <span v-if="post.ai_generated" class="badge" style="background:rgba(139,92,246,0.12); color:var(--accent-light);">✨ AI</span>
+            </div>
+            <div class="flex items-center gap-8">
+              <span class="text-xs text-muted">{{ formatDate(post.created_at) }}</span>
+              <div class="post-card__actions">
+                <button
+                  v-if="post.status === 'draft'"
+                  class="btn btn-secondary btn-sm"
+                  @click="openSchedule(post)"
+                  data-tooltip="Schedule"
+                >
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                </button>
+                <button class="btn btn-ghost btn-sm" @click="openEdit(post)" data-tooltip="Edit">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                </button>
+                <button class="btn btn-danger btn-sm" @click="handleDelete(post.id)" data-tooltip="Delete">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="post-card__body">{{ post.body }}</div>
+
+          <div class="post-card__footer" v-if="post.scheduled_post">
+            <span class="text-xs" style="color:var(--info); display:flex; align-items:center; gap:5px;">
+              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+              Scheduled for {{ formatDate(post.scheduled_post.scheduled_at) }}
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pagination -->
+      <div v-if="postStore.hasMore" class="flex justify-end mt-16">
+        <button class="btn btn-secondary" @click="loadMore">Load more</button>
+      </div>
+    </div>
+
+    <!-- ─── Create / Edit modal ───────────────────────────────────────────────── -->
+    <Teleport to="body">
+      <div v-if="showModal" class="modal-overlay" @click.self="showModal = false">
+        <div class="modal modal-lg animate-slide-up">
+          <div class="modal-header">
+            <div class="modal-title">{{ editingPost ? 'Edit Post' : 'Create Post' }}</div>
+            <button class="btn btn-ghost btn-icon" @click="showModal = false">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+
+          <!-- AI generator -->
+          <div v-if="!editingPost" class="card card-sm mb-16" style="border-color: var(--accent-subtle);">
+            <div class="flex items-center gap-8 mb-12">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent-light)" stroke-width="2"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+              <span style="font-size:13px; font-weight:600; color:var(--accent-light);">Generate with AI</span>
+            </div>
+            <div class="flex gap-10">
+              <input
+                v-model="aiPrompt"
+                class="form-input flex-1"
+                placeholder="Describe what you want to post…"
+                @keydown.enter="generateAi"
+              />
+              <button class="btn btn-primary" :disabled="loadingAi" @click="generateAi">
+                <span v-if="loadingAi" class="spinner" style="width:14px;height:14px;"></span>
+                <span v-else>Generate</span>
+              </button>
+            </div>
+            <div v-if="aiError" class="form-error mt-8">{{ aiError }}</div>
+          </div>
+
+          <div class="flex flex-col gap-16">
+            <div class="form-group">
+              <label class="form-label">Content <span class="text-muted">(required)</span></label>
+              <textarea
+                v-model="postForm.body"
+                class="form-textarea"
+                :class="{ 'has-error': fieldErrors.body }"
+                placeholder="What do you want to share?"
+                style="min-height:120px;"
+              ></textarea>
+              <span v-if="fieldErrors.body" class="form-error">{{ fieldErrors.body[0] }}</span>
+            </div>
+
+            <div class="grid-2">
+              <div class="form-group">
+                <label class="form-label">Platform</label>
+                <select v-model="postForm.platform" class="form-select">
+                  <option value="">Any platform</option>
+                  <option v-for="p in platforms" :key="p" :value="p">{{ platformLabel(p) }}</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">Title <span class="text-muted">(optional)</span></label>
+                <input v-model="postForm.title" class="form-input" placeholder="Post title" />
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button class="btn btn-secondary" @click="showModal = false">Cancel</button>
+            <button class="btn btn-primary" :disabled="saving" @click="handleSave">
+              <span v-if="saving" class="spinner" style="width:14px;height:14px;"></span>
+              {{ editingPost ? 'Save changes' : 'Create draft' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- ─── Schedule modal ────────────────────────────────────────────────────── -->
+    <Teleport to="body">
+      <div v-if="schedulingPost" class="modal-overlay" @click.self="schedulingPost = null">
+        <div class="modal animate-slide-up">
+          <div class="modal-header">
+            <div class="modal-title">Schedule Post</div>
+            <button class="btn btn-ghost btn-icon" @click="schedulingPost = null">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+            </button>
+          </div>
+
+          <div class="post-card__body mb-16" style="font-size:13.5px; padding:12px; background: var(--bg-input); border-radius:8px;">
+            {{ schedulingPost?.body }}
+          </div>
+
+          <div class="flex flex-col gap-16">
+            <div class="form-group">
+              <label class="form-label">Schedule date & time</label>
+              <input v-model="scheduleForm.scheduled_at" type="datetime-local" class="form-input" />
+            </div>
+          </div>
+
+          <div class="modal-footer">
+            <button class="btn btn-secondary" @click="schedulingPost = null">Cancel</button>
+            <button class="btn btn-primary" :disabled="scheduling" @click="handleSchedule">
+              <span v-if="scheduling" class="spinner" style="width:14px;height:14px;"></span>
+              Schedule
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+  </AppLayout>
+</template>
+
+<script setup lang="ts">
+import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
+import AppLayout from '@/components/AppLayout.vue'
+import { useWorkspaceStore } from '@/stores/workspaceStore'
+import { usePostStore } from '@/stores/postStore'
+import { usePosts } from '@/composables/usePosts'
+import type { Publication, Platform } from '@/types'
+
+const route          = useRoute()
+const workspaceStore = useWorkspaceStore()
+const postStore      = usePostStore()
+const workspaceId    = computed(() => Number(route.params.workspaceId))
+
+const {
+  loading, error, fieldErrors,
+  loadingAi, aiError,
+  fetchPublications, createDraft, updatePost, deletePost,
+  schedulePost, generateWithAi,
+} = usePosts(workspaceId.value)
+
+// ─── Tabs ─────────────────────────────────────────────────────────────────────
+type TabKey = 'all' | 'draft' | 'scheduled' | 'published' | 'failed'
+const activeTab = ref<TabKey>('all')
+const tabs: { key: TabKey; label: string }[] = [
+  { key: 'all',       label: 'All' },
+  { key: 'draft',     label: 'Drafts' },
+  { key: 'scheduled', label: 'Scheduled' },
+  { key: 'published', label: 'Published' },
+  { key: 'failed',    label: 'Failed' },
+]
+
+function tabCount(key: TabKey) {
+  if (key === 'all') return 0
+  return postStore.byStatus(key).length
+}
+
+const filteredPosts = computed(() => {
+  if (activeTab.value === 'all') return postStore.posts
+  return postStore.byStatus(activeTab.value)
+})
+
+const emptyDescs: Record<TabKey, string> = {
+  all:       'Create your first post to get started.',
+  draft:     'No drafts — click New Post to write one.',
+  scheduled: 'No scheduled posts. Schedule a draft to see it here.',
+  published: 'No published posts yet.',
+  failed:    'No failed posts.',
+}
+const emptyDesc = computed(() => emptyDescs[activeTab.value])
+
+// ─── Platforms ────────────────────────────────────────────────────────────────
+const platforms: Platform[] = ['facebook','instagram','twitter','linkedin','tiktok','youtube','pinterest']
+const platformLabels: Record<Platform, string> = {
+  facebook:'Facebook', instagram:'Instagram', twitter:'Twitter/X',
+  linkedin:'LinkedIn', tiktok:'TikTok', youtube:'YouTube', pinterest:'Pinterest',
+}
+function platformLabel(p: Platform | string) { return platformLabels[p as Platform] ?? p }
+
+// ─── Create / Edit modal ──────────────────────────────────────────────────────
+const showModal   = ref(false)
+const editingPost = ref<Publication | null>(null)
+const saving      = ref(false)
+const postForm    = ref({ body: '', title: '', platform: '' as Platform | '' })
+
+function openCreate() {
+  editingPost.value = null
+  postForm.value    = { body: '', title: '', platform: '' }
+  aiPrompt.value    = ''
+  showModal.value   = true
+}
+
+function openEdit(post: Publication) {
+  editingPost.value = post
+  postForm.value    = { body: post.body, title: post.title ?? '', platform: post.platform ?? '' }
+  showModal.value   = true
+}
+
+async function handleSave() {
+  saving.value = true
+  if (editingPost.value) {
+    await updatePost(editingPost.value.id, {
+      body: postForm.value.body,
+      title: postForm.value.title || undefined,
+      platform: postForm.value.platform || undefined,
+    })
+  } else {
+    await createDraft({
+      body: postForm.value.body,
+      title: postForm.value.title || undefined,
+      platform: postForm.value.platform || undefined,
+    })
+  }
+  saving.value    = false
+  showModal.value = false
+}
+
+async function handleDelete(id: number) {
+  if (!confirm('Delete this post?')) return
+  await deletePost(id)
+}
+
+// ─── AI generation ────────────────────────────────────────────────────────────
+const aiPrompt = ref('')
+
+async function generateAi() {
+  if (!aiPrompt.value.trim()) return
+  const result = await generateWithAi({ prompt: aiPrompt.value, platform: postForm.value.platform || undefined })
+  if (result) {
+    postForm.value.body = result.generated.content
+    if (result.generated.hashtags?.length) {
+      postForm.value.body += '\n\n' + result.generated.hashtags.join(' ')
+    }
+  }
+}
+
+// ─── Schedule modal ───────────────────────────────────────────────────────────
+const schedulingPost = ref<Publication | null>(null)
+const scheduleForm   = ref({ scheduled_at: '' })
+const scheduling     = ref(false)
+
+function openSchedule(post: Publication) {
+  schedulingPost.value = post
+  // Default to 1 hour from now
+  const d = new Date(Date.now() + 3600_000)
+  scheduleForm.value.scheduled_at = d.toISOString().slice(0, 16)
+}
+
+async function handleSchedule() {
+  if (!schedulingPost.value) return
+  scheduling.value = true
+  await schedulePost({
+    publication_id:    schedulingPost.value.id,
+    social_account_id: 0, // user will pick from available accounts in a real flow
+    scheduled_at:      new Date(scheduleForm.value.scheduled_at).toISOString(),
+  })
+  scheduling.value     = false
+  schedulingPost.value = null
+}
+
+// ─── Pagination ────────────────────────────────────────────────────────────────
+async function loadMore() {
+  await fetchPublications(postStore.currentPage + 1)
+}
+
+function formatDate(iso: string) {
+  return new Date(iso).toLocaleString(undefined, { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })
+}
+
+onMounted(() => fetchPublications())
+</script>
