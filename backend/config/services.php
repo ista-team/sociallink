@@ -34,11 +34,11 @@ return [
             'channel' => env('SLACK_BOT_USER_DEFAULT_CHANNEL'),
         ],
     ],
-
-    'n8n' => [
-        'webhook_url'    => env('N8N_WEBHOOK_URL'),
-        'webhook_secret' => env('N8N_WEBHOOK_SECRET'),
-    ],
+'n8n' => [
+    'webhook_url' => env('N8N_GENERATE_WEBHOOK_URL'),
+    'image_webhook_url' => env('N8N_IMAGE_WEBHOOK_URL'),
+    'webhook_secret' => env('N8N_WEBHOOK_SECRET'),
+],
 
 ];
 

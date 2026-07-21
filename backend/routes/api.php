@@ -9,6 +9,7 @@ use App\Http\Controllers\Api\ContentStrategyController;
 use App\Http\Controllers\Api\AiController;
 use App\Http\Controllers\Api\PublicationController;
 use App\Http\Controllers\Api\SchedulingController;
+use App\Http\Controllers\Api\ContentGenerationController;
 
 // ─── Auth (public) ───────────────────────────────────────────────────────────
 Route::post('/register', [AuthController::class, 'register']);
@@ -76,4 +77,13 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/{id}',    [SchedulingController::class, 'update']);
         Route::delete('/{id}', [SchedulingController::class, 'destroy']);
     });
+    Route::middleware('auth:sanctum')->group(function () {
+
+    Route::post(
+        '/workspaces/{workspaceId}/generate-content',
+        [ContentGenerationController::class, 'generate']
+    );
+
+});
+
 });

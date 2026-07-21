@@ -104,4 +104,5 @@ class DispatchToN8nJob implements ShouldQueue
             'retry_count'   => $this->attempts(),
         ]);
     }
+    
 }
