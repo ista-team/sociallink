@@ -35,11 +35,14 @@ return [
         ],
     ],
 'n8n' => [
-    'webhook_url'               => env('N8N_GENERATE_WEBHOOK_URL'),
-    'brand_profile_webhook_url' => env('N8N_BRAND_PROFILE_WEBHOOK_URL'),
-    'image_webhook_url'         => env('N8N_IMAGE_WEBHOOK_URL'),
-    'webhook_secret'            => env('N8N_WEBHOOK_SECRET'),
-    'content_strategy_webhook_url' => env('N8N_CONTENT_STRATEGY_WEBHOOK_URL'),
+    'strategy_url'   => env('N8N_CONTENT_STRATEGY_WEBHOOK_URL'),
+    'brand_url'      => env('N8N_BRAND_PROFILE_WEBHOOK_URL'),
+    'content_url'    => env('N8N_GENERATE_CONTENT_WEBHOOK_URL'),
+    'improve_url'    => env('N8N_IMPROVE_CONTENT_WEBHOOK_URL'),
+    'image_url'      => env('N8N_GENERATE_IMAGE_WEBHOOK_URL'),
+    'auth_header'    => env('N8N_WEBHOOK_AUTH_HEADER_NAME', 'X-SocialLink-Secret'),
+    'auth_value'     => env('N8N_WEBHOOK_AUTH_HEADER_VALUE'),
+    'webhook_secret' => env('N8N_WEBHOOK_SECRET'), // Keeping for legacy webhooks that might still use this
 ],
 
 ];

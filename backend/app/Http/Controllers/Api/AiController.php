@@ -32,11 +32,18 @@ class AiController extends Controller
             'save_as_draft'    => ['nullable', 'boolean'],
         ]);
 
-        $n8nWebhookUrl = config('services.n8n.webhook_url');
+        $n8nWebhookUrl = config('services.n8n.content_url');
 
         if (!$n8nWebhookUrl) {
-            Log::critical('AiController::generate: N8N_WEBHOOK_URL is not configured.');
+            Log::critical('AiController::generate: N8N_GENERATE_CONTENT_WEBHOOK_URL is not configured.');
             return response()->json(['message' => 'Le service de génération est temporairement indisponible.'], 503);
+        }
+
+        $authHeaderName = config('services.n8n.auth_header', 'X-SocialLink-Secret');
+        $authHeaderValue = config('services.n8n.auth_value');
+        $headers = [];
+        if ($authHeaderName && $authHeaderValue) {
+            $headers[$authHeaderName] = $authHeaderValue;
         }
 
         // Build context from brand profile
@@ -57,22 +64,179 @@ class AiController extends Controller
             'brand_context' => $brandContext,
         ]);
 
-        $response = Http::timeout(30)->post($n8nWebhookUrl . '/generate-content', $payload);
+        // DEBUG: Log exactly what we're sending to n8n
+        Log::info('AiController::generate: Sending to n8n', [
+            'url'     => $n8nWebhookUrl,
+            'headers' => array_keys($headers), // Log header names only, not values (security)
+            'auth_header_name'  => $authHeaderName,
+            'auth_value_length' => $authHeaderValue ? strlen($authHeaderValue) : 0,
+        ]);
+
+        try {
+            $response = Http::timeout(120)->withHeaders($headers)->post($n8nWebhookUrl, $payload);
+        } catch (\Exception $e) {
+            Log::error('AiController::generate: HTTP exception', [
+                'message' => $e->getMessage(),
+            ]);
+            return response()->json([
+                'message' => 'Impossible de contacter le service n8n: ' . $e->getMessage(),
+            ], 503);
+        }
 
         if ($response->failed()) {
-            // Fix #8: Log the raw error internally — never expose n8n internals to the client
             Log::error('AiController::generate: n8n request failed.', [
                 'workspace_id' => $workspace->id,
                 'status'       => $response->status(),
                 'body'         => $response->body(),
             ]);
 
+            // In local dev, expose the real error so we can debug
+            $debugInfo = app()->isLocal() ? ' [n8n ' . $response->status() . ': ' . $response->body() . ']' : '';
+
             return response()->json([
-                'message' => 'Le service de génération est temporairement indisponible. Veuillez réessayer.',
+                'message' => 'Le service de génération est temporairement indisponible. Veuillez réessayer.' . $debugInfo,
             ], 502);
         }
 
+        // Log the raw n8n response for debugging
+        $rawBody = $response->body();
+        Log::info('AiController::generate: n8n raw response', [
+            'workspace_id' => $workspace->id,
+            'status'       => $response->status(),
+            'body'         => mb_substr($rawBody, 0, 2000), // truncate for log safety
+        ]);
+
         $generated = $response->json();
+
+        // ─── Normalize n8n response ──────────────────────────────────────────
+        // n8n may return the generated text under various key names depending
+        // on the workflow's final node (e.g., text, output, content, response).
+        // The frontend expects: { content: string, hashtags?: string[] }
+        // We extract and normalize here to guarantee the contract.
+
+        // If $generated is null (invalid JSON), try stripping markdown blocks
+        if (!is_array($generated)) {
+            $cleanBody = preg_replace('/^```(?:json)?\s*|\s*```$/i', '', trim($rawBody));
+            $generated = json_decode($cleanBody, true);
+        }
+
+        // If n8n returns an indexed array (standard n8n node output), take first item
+        if (is_array($generated) && isset($generated[0]) && is_array($generated[0])) {
+            $generated = $generated[0];
+        }
+
+        // Handle nested LLM output structures
+        if (is_array($generated)) {
+            // If the response is wrapped in 'posts' or 'strategy_items', extract the first one
+            if (isset($generated['posts']) && is_array($generated['posts']) && !empty($generated['posts'])) {
+                $generated = $generated['posts'][0];
+            } elseif (isset($generated['strategy_items']) && is_array($generated['strategy_items']) && !empty($generated['strategy_items'])) {
+                $generated = $generated['strategy_items'][0];
+            }
+
+            // Check for nested text in common LLM response wrappers
+            $nestedText = null;
+            if (isset($generated['content']['parts'][0]['text'])) {
+                $nestedText = $generated['content']['parts'][0]['text'];
+            } elseif (isset($generated['text']) && is_string($generated['text'])) {
+                $nestedText = $generated['text'];
+            } elseif (isset($generated['output']) && is_string($generated['output'])) {
+                $nestedText = $generated['output'];
+            } elseif (isset($generated['response']) && is_string($generated['response'])) {
+                $nestedText = $generated['response'];
+            } elseif (isset($generated['message']) && is_string($generated['message']) && !isset($generated['content'])) {
+                // Some workflows return the content under 'message'
+                $nestedText = $generated['message'];
+            }
+
+            if ($nestedText) {
+                // Try to parse it as JSON in case it's a stringified object
+                $cleanedNested = preg_replace('/^```(?:json)?\s*|\s*```$/i', '', trim($nestedText));
+                $decodedNested = json_decode($cleanedNested, true);
+                if (is_array($decodedNested)) {
+                    $generated = $decodedNested;
+                } else {
+                    // It's plain text — wrap it as { content: "..." }
+                    $generated = ['content' => $nestedText];
+                }
+            }
+        }
+
+        // Final fallback: ensure 'content' key exists
+        if (is_array($generated) && !isset($generated['content'])) {
+            // Try common alternative keys
+            if (isset($generated['text'])) {
+                $generated['content'] = $generated['text'];
+            } elseif (isset($generated['output'])) {
+                $generated['content'] = $generated['output'];
+            } elseif (isset($generated['body'])) {
+                $generated['content'] = $generated['body'];
+            } elseif (isset($generated['response'])) {
+                $generated['content'] = $generated['response'];
+            } elseif (isset($generated['caption'])) {
+                $generated['content'] = $generated['caption'];
+            } elseif (isset($generated['post'])) {
+                $generated['content'] = $generated['post'];
+            } elseif (isset($generated['generated_text'])) {
+                $generated['content'] = $generated['generated_text'];
+            } else {
+                // Last resort: stringify the entire response so the user at least sees something
+                $generated['content'] = is_string($rawBody) ? $rawBody : json_encode($generated, JSON_UNESCAPED_UNICODE);
+            }
+        }
+
+        // If generated is still not an array at this point, wrap it
+        if (!is_array($generated)) {
+            $generated = ['content' => is_string($rawBody) ? $rawBody : ''];
+        }
+
+        // --- IMAGE GENERATION SUPPORT ---
+        // If the post has an image_prompt, trigger the image generation workflow
+        if (!empty($generated['image_prompt'])) {
+            try {
+                $imagePayload = [
+                    'request_id' => (string) \Illuminate\Support\Str::uuid(),
+                    'workspace_id' => $workspace->id,
+                    'posts' => [
+                        [
+                            'post_id' => 1,
+                            'image_prompt' => $generated['image_prompt'],
+                        ]
+                    ]
+                ];
+                
+                $n8nService = app(\App\Services\N8nService::class);
+                $imageResult = $n8nService->generateImages($imagePayload);
+                
+                // Extract image URL
+                $extractImages = function (array $data) use (&$extractImages): array {
+                    $results = [];
+                    if (isset($data['post_id']) && isset($data['image_url']) && is_string($data['image_url'])) {
+                        $results[] = $data;
+                    }
+                    foreach ($data as $value) {
+                        if (is_array($value)) {
+                            $results = array_merge($results, $extractImages($value));
+                        }
+                    }
+                    return $results;
+                };
+                
+                $extractedImages = $extractImages($imageResult);
+                if (!empty($extractedImages)) {
+                    $generated['image_url'] = $extractedImages[0]['image_url'];
+                }
+            } catch (\Exception $e) {
+                Log::error('AiController::generate: Image generation failed', [
+                    'message' => $e->getMessage()
+                ]);
+            }
+        }
+
+        Log::info('AiController::generate: normalized result', [
+            'content_length'  => strlen($generated['content'] ?? ''),
+            'keys'            => array_keys($generated),
+        ]);
 
         // Optionally save as draft publication
         if ($request->boolean('save_as_draft', false)) {
@@ -114,14 +278,21 @@ class AiController extends Controller
             'platform'    => ['nullable', 'string', 'in:facebook,instagram,twitter,linkedin,tiktok,youtube,pinterest'],
         ]);
 
-        $n8nWebhookUrl = config('services.n8n.webhook_url');
+        $n8nWebhookUrl = config('services.n8n.improve_url');
 
         if (!$n8nWebhookUrl) {
-            Log::critical('AiController::improve: N8N_WEBHOOK_URL is not configured.');
+            Log::critical('AiController::improve: N8N_IMPROVE_CONTENT_WEBHOOK_URL is not configured.');
             return response()->json(['message' => 'Le service d\'amélioration est temporairement indisponible.'], 503);
         }
 
-        $response = Http::timeout(30)->post($n8nWebhookUrl . '/improve-content', [
+        $authHeaderName = config('services.n8n.auth_header', 'X-N8N-Secret');
+        $authHeaderValue = config('services.n8n.auth_value');
+        $headers = [];
+        if ($authHeaderName && $authHeaderValue) {
+            $headers[$authHeaderName] = $authHeaderValue;
+        }
+
+        $response = Http::timeout(120)->withHeaders($headers)->post($n8nWebhookUrl, [
             'workspace_id' => $workspaceId,
             ...$validated,
         ]);

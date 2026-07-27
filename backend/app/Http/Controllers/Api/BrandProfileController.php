@@ -131,7 +131,7 @@ class BrandProfileController extends Controller
             throw new \Exception('A valid website URL is required for AI brand profile generation.');
         }
 
-        $webhookUrl = config('services.n8n.brand_profile_webhook_url');
+        $webhookUrl = config('services.n8n.brand_url');
 
         if (!$webhookUrl) {
             Log::critical('BrandProfileController: N8N_BRAND_PROFILE_WEBHOOK_URL is not configured.');
@@ -150,8 +150,15 @@ class BrandProfileController extends Controller
             'website_url'  => $websiteUrl,
         ]);
 
-        // Scrape and analyze website (timeout 60s since scraping/AI analysis takes time)
-        $response = Http::timeout(60)->post($webhookUrl, $payload);
+        $authHeaderName = config('services.n8n.auth_header', 'X-N8N-Secret');
+        $authHeaderValue = config('services.n8n.auth_value');
+        $headers = [];
+        if ($authHeaderName && $authHeaderValue) {
+            $headers[$authHeaderName] = $authHeaderValue;
+        }
+
+        // Scrape and analyze website (timeout 120s since scraping/AI analysis takes time)
+        $response = Http::timeout(120)->withHeaders($headers)->post($webhookUrl, $payload);
 
         if ($response->failed()) {
             Log::error('BrandProfileController: n8n brand profile webhook failed.', [

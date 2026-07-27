@@ -10,7 +10,7 @@ class N8nService
     public function generateContent(array $payload): array
     {
         return $this->callWorkflow(
-            config('services.n8n.webhook_url'),
+            config('services.n8n.content_url'),
             $payload
         );
     }
@@ -18,7 +18,7 @@ class N8nService
     public function generateImages(array $payload): array
     {
         return $this->callWorkflow(
-            config('services.n8n.image_webhook_url'),
+            config('services.n8n.image_url'),
             $payload
         );
     }
@@ -31,21 +31,68 @@ class N8nService
             );
         }
 
+        $authHeaderName = config('services.n8n.auth_header', 'X-N8N-Secret');
+        $authHeaderValue = config('services.n8n.auth_value');
+
+        $headers = [];
+        if ($authHeaderName && $authHeaderValue) {
+            $headers[$authHeaderName] = $authHeaderValue;
+        }
+
         $response = Http::acceptJson()
             ->asJson()
-            ->withHeaders([
-                'X-SocialLink-Secret' =>
-                    config('services.n8n.webhook_secret'),
-            ])
+            ->withHeaders($headers)
             ->connectTimeout(15)
             ->timeout(240)
             ->post($url, $payload);
 
         $response->throw();
 
+        $rawBody = trim($response->body());
         $data = $response->json();
 
+        // If JSON decode failed, try stripping markdown code blocks
         if (!is_array($data)) {
+            $cleanBody = preg_replace('/^```(?:json)?\s*|\s*```$/i', '', $rawBody);
+            $data = json_decode(trim($cleanBody), true);
+        }
+
+        // Check if LLM output is wrapped in standard keys (text, output, response, content)
+        if (is_array($data)) {
+            $nestedText = null;
+            if (isset($data['content']['parts'][0]['text'])) {
+                $nestedText = $data['content']['parts'][0]['text'];
+            } elseif (isset($data['text']) && is_string($data['text'])) {
+                $nestedText = $data['text'];
+            } elseif (isset($data['output']) && is_string($data['output'])) {
+                $nestedText = $data['output'];
+            } elseif (isset($data['response']) && is_string($data['response'])) {
+                $nestedText = $data['response'];
+            }
+
+            if ($nestedText) {
+                $cleanedNested = preg_replace('/^```(?:json)?\s*|\s*```$/i', '', trim($nestedText));
+                $decodedNested = json_decode($cleanedNested, true);
+                if (is_array($decodedNested)) {
+                    $data = $decodedNested;
+                }
+            }
+        }
+
+        // If n8n returns an indexed array, just take the first item, OR keep the array?
+        // Wait, for generateContent, n8n might return an array of posts OR an object containing "posts".
+        // If it's an indexed array of objects with "title", wrap it in "posts" so the controller logic works.
+        if (is_array($data) && isset($data[0]) && is_array($data[0])) {
+            // If the first item has 'title', it's likely the posts array
+            if (isset($data[0]['title']) || isset($data[0]['post_id'])) {
+                $data = ['posts' => $data];
+            } else {
+                $data = $data[0];
+            }
+        }
+
+        if (!is_array($data)) {
+            \Illuminate\Support\Facades\Log::error('N8nService: Invalid JSON from n8n', ['raw_body' => $rawBody]);
             throw new RuntimeException(
                 'La réponse de n8n n’est pas un JSON valide.'
             );

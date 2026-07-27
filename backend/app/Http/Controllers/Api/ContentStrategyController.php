@@ -40,7 +40,7 @@ class ContentStrategyController extends Controller
         }
 
         // 1. القراءة من Config
-        $webhookUrl = config('services.n8n.content_strategy_webhook_url');
+        $webhookUrl = config('services.n8n.strategy_url');
 
         if (!$webhookUrl) {
             return response()->json([
@@ -49,8 +49,16 @@ class ContentStrategyController extends Controller
         }
 
         try {
+            $authHeaderName = config('services.n8n.auth_header', 'X-N8N-Secret');
+            $authHeaderValue = config('services.n8n.auth_value');
+    
+            $headers = [];
+            if ($authHeaderName && $authHeaderValue) {
+                $headers[$authHeaderName] = $authHeaderValue;
+            }
+
             // 2. إرسال الطلب لـ n8n
-            $response = Http::timeout(120)->post($webhookUrl, [
+            $response = Http::timeout(120)->withHeaders($headers)->post($webhookUrl, [
                 'workspace_id'      => $workspace->id,
                 'workspace_name'    => $workspace->name,
                 'brand_profile'     => $workspace->brandProfile,
@@ -214,20 +222,25 @@ class ContentStrategyController extends Controller
                 ?? [];
 
             // 4. تسجيل أو تحديث الاستراتيجية فـ الداتابيز
-            $strategy = $workspace->contentStrategies()->updateOrCreate(
-                ['workspace_id' => $workspace->id],
-                [
-                    'name'              => $name,
-                    'objectives'        => $objectives,
-                    'content_pillars'   => $pillars,
-                    'posting_frequency' => $postingFrequency,
-                    'platforms'         => $platforms,
-                    'content_types'     => $contentTypes,
-                    'hashtags'          => $hashtags,
-                    'notes'             => $notes,
-                    'is_active'         => true,
-                ]
-            );
+            $strategy = \Illuminate\Support\Facades\DB::transaction(function () use ($workspace, $name, $objectives, $pillars, $postingFrequency, $platforms, $contentTypes, $hashtags, $notes) {
+                // If we want this to be the active one, we should probably set others to inactive? 
+                // We're using updateOrCreate which might not deactivate others.
+                $workspace->contentStrategies()->update(['is_active' => false]);
+                
+                return $workspace->contentStrategies()->updateOrCreate(
+                    ['workspace_id' => $workspace->id, 'name' => $name], // Use name as well for uniqueness in creation, or we might override an existing one unexpectedly. But wait, if name is dynamic, updateOrCreate will always create new unless name matches.
+                    [
+                        'objectives'        => $objectives,
+                        'content_pillars'   => $pillars,
+                        'posting_frequency' => $postingFrequency,
+                        'platforms'         => $platforms,
+                        'content_types'     => $contentTypes,
+                        'hashtags'          => $hashtags,
+                        'notes'             => $notes,
+                        'is_active'         => true,
+                    ]
+                );
+            });
 
             return response()->json([
                 'message'          => 'Content strategy generated successfully',

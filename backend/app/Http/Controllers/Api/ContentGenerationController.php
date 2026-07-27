@@ -105,6 +105,24 @@ class ContentGenerationController extends Controller
                 ], 502);
             }
 
+            // Sanitize and extract exactly what we need for each post
+            $posts = collect($posts)->map(function ($post, $index) {
+                // Ensure content is a string
+                $content = $post['content'] ?? $post['body'] ?? $post['text'] ?? '';
+                if (is_array($content)) {
+                    // Try to find the actual text if it's nested
+                    $content = $content['text'] ?? $content['body'] ?? json_encode($content, JSON_UNESCAPED_UNICODE);
+                }
+
+                return [
+                    'id'           => $post['id'] ?? $index + 1,
+                    'title'        => is_string($post['title'] ?? null) ? $post['title'] : 'Post ' . ($index + 1),
+                    'content'      => is_string($content) ? trim($content) : '',
+                    'image_prompt' => is_string($post['image_prompt'] ?? null) ? trim($post['image_prompt']) : null,
+                    'hashtags'     => is_array($post['hashtags'] ?? null) ? $post['hashtags'] : [],
+                ];
+            })->all();
+
             /*
             |--------------------------------------------------------------------------
             | 2. Préparer les prompts pour le workflow 2
