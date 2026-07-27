@@ -35,9 +35,11 @@ return [
         ],
     ],
 'n8n' => [
-    'webhook_url' => env('N8N_GENERATE_WEBHOOK_URL'),
-    'image_webhook_url' => env('N8N_IMAGE_WEBHOOK_URL'),
-    'webhook_secret' => env('N8N_WEBHOOK_SECRET'),
+    'webhook_url'               => env('N8N_GENERATE_WEBHOOK_URL'),
+    'brand_profile_webhook_url' => env('N8N_BRAND_PROFILE_WEBHOOK_URL'),
+    'image_webhook_url'         => env('N8N_IMAGE_WEBHOOK_URL'),
+    'webhook_secret'            => env('N8N_WEBHOOK_SECRET'),
+    'content_strategy_webhook_url' => env('N8N_CONTENT_STRATEGY_WEBHOOK_URL'),
 ],
 
 ];

@@ -14,6 +14,10 @@
 
       <div v-if="loading" class="loading-overlay"><div class="spinner spinner-lg"></div></div>
       <div v-else-if="error" class="alert alert-error mb-16">{{ error }}</div>
+      <div v-else-if="successMessage" class="alert alert-success mb-16" style="display:flex; justify-content:space-between; align-items:center; animation: fadeIn 0.2s ease;">
+        <span>{{ successMessage }}</span>
+        <button class="btn btn-ghost btn-sm" style="color:var(--success); font-weight:bold; cursor:pointer;" @click="successMessage = null">✕</button>
+      </div>
 
       <div v-else-if="strategies.length === 0" class="empty-state">
         <div class="empty-state__icon">
@@ -162,14 +166,32 @@
               <input type="checkbox" v-model="form.is_active" />
               <span style="font-size:13.5px; font-weight:600; color:var(--text-heading);">Set as active strategy</span>
             </label>
+
+            <!-- Error message for AI generation inside modal -->
+            <div v-if="generationError" class="alert alert-error" style="margin-top:12px;">{{ generationError }}</div>
           </div>
 
-          <div class="modal-footer">
-            <button class="btn btn-secondary" @click="showModal = false">Cancel</button>
-            <button class="btn btn-primary" :disabled="saving" @click="handleSave">
-              <span v-if="saving" class="spinner" style="width:14px;height:14px;"></span>
-              {{ editingStrategy ? 'Save changes' : 'Create strategy' }}
-            </button>
+          <div class="modal-footer" style="display:flex; justify-content:space-between; align-items:center; width:100%;">
+            <div>
+              <button
+                v-if="!editingStrategy"
+                class="btn"
+                style="background: linear-gradient(135deg, #059669 0%, #10b981 100%); color: white; display: inline-flex; align-items: center; gap: 6px; border:none; padding: 8px 16px;"
+                :disabled="generatingStrategy || saving"
+                @click="handleGenerateAi"
+              >
+                <span v-if="generatingStrategy" class="spinner" style="width:14px;height:14px;border-top-color:white;"></span>
+                <span v-else>✨</span>
+                {{ generatingStrategy ? 'Generating Strategy...' : 'Generate with AI' }}
+              </button>
+            </div>
+            <div class="flex gap-10">
+              <button class="btn btn-secondary" :disabled="generatingStrategy" @click="showModal = false">Cancel</button>
+              <button class="btn btn-primary" :disabled="saving || generatingStrategy" @click="handleSave">
+                <span v-if="saving" class="spinner" style="width:14px;height:14px;"></span>
+                {{ editingStrategy ? 'Save changes' : 'Create strategy' }}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -184,6 +206,7 @@ import AppLayout from '@/components/AppLayout.vue'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useApi } from '@/composables/useApi'
 import apiClient from '@/lib/apiClient'
+import { getAiClient } from '@/lib/apiClient'
 import type { ContentStrategy, Platform } from '@/types'
 
 const route          = useRoute()
@@ -197,6 +220,11 @@ const editingStrategy  = ref<ContentStrategy | null>(null)
 const saving           = ref(false)
 const pillarsInput     = ref('')
 const hashtagsInput    = ref('')
+
+// AI strategy generation state
+const generatingStrategy = ref(false)
+const generationError    = ref<string | null>(null)
+const successMessage     = ref<string | null>(null)
 
 const form = ref({
   name: '',
@@ -228,6 +256,7 @@ function openCreate() {
   form.value = { name:'', objectives:'', content_pillars:[], posting_frequency:'', platforms:[], content_types:[], hashtags:[], notes:'', is_active:true }
   pillarsInput.value  = ''
   hashtagsInput.value = ''
+  generationError.value = null
   showModal.value = true
 }
 
@@ -266,6 +295,58 @@ async function handleSave() {
     /* handled by global error */ 
   } finally {
     saving.value = false
+  }
+}
+
+async function handleGenerateAi() {
+  // Eagerly snapshot the workspace ID to avoid any reactivity delay
+  const wsId = workspaceId.value
+  if (!wsId) {
+    generationError.value = 'No workspace selected. Please reload the page.'
+    return
+  }
+
+  generatingStrategy.value = true
+  generationError.value = null
+  successMessage.value = null
+  
+  // Collect optional user preferences from form fields
+  const payload = {
+    name:              form.value.name || undefined,
+    posting_frequency: form.value.posting_frequency || undefined,
+    objectives:        form.value.objectives || undefined,
+    platforms:         form.value.platforms.length ? form.value.platforms : undefined,
+    content_pillars:   pillarsInput.value.split(',').map((t) => t.trim()).filter(Boolean).length 
+                         ? pillarsInput.value.split(',').map((t) => t.trim()).filter(Boolean) 
+                         : undefined,
+    hashtags:          hashtagsInput.value.split(',').map((t) => t.trim()).filter(Boolean).length 
+                         ? hashtagsInput.value.split(',').map((t) => t.trim()).filter(Boolean) 
+                         : undefined,
+    notes:             form.value.notes || undefined,
+  }
+  
+  try {
+    // Use dedicated AI client with 120s timeout for n8n AI workflow
+    const aiClient = getAiClient()
+    const res = await aiClient.post(`/workspaces/${wsId}/content-strategies/generate`, payload)
+    const newStrategy = res.data.content_strategy ?? res.data
+    
+    // Add to list and select it
+    strategies.value.unshift(newStrategy)
+    
+    // Success notice
+    successMessage.value = res.data.message ?? 'Content strategy generated successfully via AI!'
+    
+    // Close modal
+    showModal.value = false
+  } catch (e: any) {
+    if (e?.code === 'ECONNABORTED') {
+      generationError.value = 'The AI generation timed out. The n8n workflow may still be processing — please wait a moment and refresh.'
+    } else {
+      generationError.value = e?.response?.data?.message ?? 'Failed to generate content strategy. Please verify your n8n workflow settings.'
+    }
+  } finally {
+    generatingStrategy.value = false
   }
 }
 

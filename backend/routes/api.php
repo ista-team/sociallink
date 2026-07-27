@@ -11,6 +11,12 @@ use App\Http\Controllers\Api\PublicationController;
 use App\Http\Controllers\Api\SchedulingController;
 use App\Http\Controllers\Api\ContentGenerationController;
 
+/*
+|--------------------------------------------------------------------------
+| API Routes
+|--------------------------------------------------------------------------
+*/
+
 // ─── Auth (public) ───────────────────────────────────────────────────────────
 Route::post('/register', [AuthController::class, 'register']);
 Route::post('/login',    [AuthController::class, 'login']);
@@ -30,10 +36,11 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Module 3 – Brand Profile (one per workspace)
     Route::prefix('workspaces/{workspaceId}/brand-profile')->group(function () {
-        Route::get('/',    [BrandProfileController::class, 'show']);
-        Route::post('/',   [BrandProfileController::class, 'upsert']);
-        Route::put('/',    [BrandProfileController::class, 'upsert']);
-        Route::delete('/', [BrandProfileController::class, 'destroy']);
+        Route::get('/',          [BrandProfileController::class, 'show']);
+        Route::post('/generate', [BrandProfileController::class, 'generate']); // AI auto-generation
+        Route::post('/',         [BrandProfileController::class, 'upsert']);
+        Route::put('/',          [BrandProfileController::class, 'upsert']);
+        Route::delete('/',       [BrandProfileController::class, 'destroy']);
     });
 
     // Module 4 – Social Accounts
@@ -47,11 +54,12 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // Module 5 – Content Strategy
     Route::prefix('workspaces/{workspaceId}/content-strategies')->group(function () {
-        Route::get('/',        [ContentStrategyController::class, 'index']);
-        Route::post('/',       [ContentStrategyController::class, 'store']);
-        Route::get('/{id}',    [ContentStrategyController::class, 'show']);
-        Route::put('/{id}',    [ContentStrategyController::class, 'update']);
-        Route::delete('/{id}', [ContentStrategyController::class, 'destroy']);
+        Route::get('/',         [ContentStrategyController::class, 'index']);
+        Route::post('/generate', [ContentStrategyController::class, 'generate']); // AI Strategy generation
+        Route::post('/',        [ContentStrategyController::class, 'store']);
+        Route::get('/{id}',     [ContentStrategyController::class, 'show']);
+        Route::put('/{id}',     [ContentStrategyController::class, 'update']);
+        Route::delete('/{id}',  [ContentStrategyController::class, 'destroy']);
     });
 
     // Module 6 – AI (n8n)
@@ -77,13 +85,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::put('/{id}',    [SchedulingController::class, 'update']);
         Route::delete('/{id}', [SchedulingController::class, 'destroy']);
     });
-    Route::middleware('auth:sanctum')->group(function () {
 
-    Route::post(
-        '/workspaces/{workspaceId}/generate-content',
-        [ContentGenerationController::class, 'generate']
-    );
-
-});
+    // Module 9 – Content Generation
+    Route::post('/workspaces/{workspaceId}/generate-content', [ContentGenerationController::class, 'generate']);
 
 });

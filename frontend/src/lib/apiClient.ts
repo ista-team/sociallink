@@ -33,9 +33,46 @@ const apiClient: AxiosInstance = axios.create({
     'Content-Type': 'application/json',
     Accept: 'application/json',
   },
-  // 15-second timeout — avoids hanging requests if the server is unreachable
-  timeout: 15_000,
+  // 30-second default timeout — sufficient for most API calls
+  timeout: 30_000,
 })
+
+/**
+ * Fully-configured Axios client for long-running AI generation requests.
+ * Uses a 2-minute timeout since n8n AI inference can take 15–60+ seconds.
+ * Includes the same auth and error interceptors as the default apiClient.
+ */
+export function getAiClient(): AxiosInstance {
+  const client = axios.create({
+    baseURL: API_URL,
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    timeout: 120_000,
+  })
+  client.interceptors.request.use(
+    (config: InternalAxiosRequestConfig) => {
+      const token = localStorage.getItem('auth_token')
+      if (token) {
+        config.headers.Authorization = `Bearer ${token}`
+      }
+      return config
+    },
+    (error: AxiosError) => Promise.reject(error),
+  )
+  client.interceptors.response.use(
+    (response: AxiosResponse) => response,
+    async (error: AxiosError) => {
+      if (error.response?.status === 401) {
+        localStorage.removeItem('auth_token')
+        await router.push({ name: 'login' })
+      }
+      return Promise.reject(error)
+    },
+  )
+  return client
+}
 
 // ─── Request interceptor — attach Bearer token ────────────────────────────────
 apiClient.interceptors.request.use(

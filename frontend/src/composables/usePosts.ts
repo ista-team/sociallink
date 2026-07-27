@@ -7,6 +7,7 @@
  */
 
 import apiClient from '@/lib/apiClient'
+import { getAiClient } from '@/lib/apiClient'
 import { useApi } from '@/composables/useApi'
 import { usePostStore } from '@/stores/postStore'
 import type {
@@ -114,8 +115,9 @@ export function usePosts(workspaceId: number) {
   // The frontend has zero knowledge of n8n's existence.
 
   async function generateWithAi(payload: AiGeneratePayload) {
+    const aiClient = getAiClient()
     return await executeAi(() =>
-      apiClient.post(`${base}/ai/generate`, payload),
+      aiClient.post(`${base}/ai/generate`, payload),
     )
   }
 
@@ -124,8 +126,9 @@ export function usePosts(workspaceId: number) {
     instruction?: string
     platform?: string
   }) {
+    const aiClient = getAiClient()
     return await executeAi(() =>
-      apiClient.post(`${base}/ai/improve`, payload),
+      aiClient.post(`${base}/ai/improve`, payload),
     )
   }
 
