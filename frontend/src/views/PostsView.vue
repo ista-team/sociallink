@@ -49,52 +49,62 @@
       </div>
 
       <!-- Posts grid -->
-      <div v-else style="display:flex; flex-direction:column; gap:12px;">
+      <div v-else class="posts-grid">
         <div
           v-for="post in filteredPosts"
           :key="post.id"
           class="post-card"
         >
-          <div class="post-card__header">
-            <div class="post-card__meta">
-              <span v-if="post.platform" :class="['platform-badge', post.platform]">
-                {{ platformLabel(post.platform) }}
-              </span>
-              <span :class="['badge', `badge-${post.status}`]">{{ post.status }}</span>
-              <span v-if="post.ai_generated" class="badge" style="background:rgba(139,92,246,0.12); color:var(--accent-light);">✨ AI</span>
-            </div>
-            <div class="flex items-center gap-8">
-              <span class="text-xs text-muted">{{ formatDate(post.created_at) }}</span>
-              <div class="post-card__actions">
-                <button
-                  v-if="post.status === 'draft'"
-                  class="btn btn-secondary btn-sm"
-                  @click="openSchedule(post)"
-                  data-tooltip="Schedule"
-                >
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-                </button>
-                <button class="btn btn-ghost btn-sm" @click="openEdit(post)" data-tooltip="Edit">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                </button>
-                <button class="btn btn-danger btn-sm" @click="handleDelete(post.id)" data-tooltip="Delete">
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
-                </button>
+          <!-- Image (top of card, fixed aspect ratio) -->
+          <div v-if="post.media_urls && post.media_urls.length > 0" class="post-card__image">
+            <img :src="post.media_urls[0]" :alt="post.title || 'Post media'" />
+          </div>
+
+          <!-- Card content -->
+          <div class="post-card__content">
+            <!-- Header: badges + actions -->
+            <div class="post-card__header">
+              <div class="post-card__meta">
+                <span v-if="post.platform" :class="['platform-badge', post.platform]">
+                  {{ platformLabel(post.platform) }}
+                </span>
+                <span :class="['badge', `badge-${post.status}`]">{{ post.status }}</span>
+                <span v-if="post.ai_generated" class="badge badge-ai">✨ AI</span>
+              </div>
+              <div class="post-card__actions-row">
+                <span class="text-xs text-muted">{{ formatDate(post.created_at) }}</span>
+                <div class="post-card__actions">
+                  <button
+                    v-if="post.status === 'draft'"
+                    class="btn btn-secondary btn-sm"
+                    @click="openSchedule(post)"
+                    data-tooltip="Schedule"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                  </button>
+                  <button class="btn btn-ghost btn-sm" @click="openEdit(post)" data-tooltip="Edit">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
+                  </button>
+                  <button class="btn btn-danger btn-sm" @click="handleDelete(post.id)" data-tooltip="Delete">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 01-2 2H8a2 2 0 01-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+                  </button>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div class="post-card__body">{{ post.body }}</div>
+            <!-- Title -->
+            <div v-if="post.title" class="post-card__title">{{ post.title }}</div>
 
-          <div v-if="post.media_urls && post.media_urls.length > 0" class="mt-8 rounded overflow-hidden border border-[var(--border)]">
-            <img :src="post.media_urls[0]" alt="Post Media" class="w-full h-auto block" style="max-height: 300px; object-fit: cover;" />
-          </div>
+            <!-- Body (clamped) -->
+            <div class="post-card__body">{{ post.body }}</div>
 
-          <div class="post-card__footer" v-if="post.scheduled_post">
-            <span class="text-xs" style="color:var(--info); display:flex; align-items:center; gap:5px;">
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
-              Scheduled for {{ formatDate(post.scheduled_post.scheduled_at) }}
-            </span>
+            <!-- Footer: schedule info -->
+            <div class="post-card__footer" v-if="post.scheduled_post">
+              <span class="post-card__schedule-tag">
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                Scheduled for {{ formatDate(post.scheduled_post.scheduled_at) }}
+              </span>
+            </div>
           </div>
         </div>
       </div>
