@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\AiController;
 use App\Http\Controllers\Api\PublicationController;
 use App\Http\Controllers\Api\SchedulingController;
 use App\Http\Controllers\Api\ContentGenerationController;
+use App\Http\Controllers\SocialAuthController;
 
 /*
 |--------------------------------------------------------------------------
@@ -89,4 +90,16 @@ Route::middleware('auth:sanctum')->group(function () {
     // Module 9 – Content Generation
     Route::post('/workspaces/{workspaceId}/generate-content', [ContentGenerationController::class, 'generate']);
 
+    Route::middleware('auth:sanctum')->group(function () {
+    Route::post(
+        '/social-auth/facebook/start',
+        [SocialAuthController::class, 'start']
+    );
+});
+Route::middleware('auth:sanctum')->group(function () {
+    Route::post(
+        '/social-auth/instagram/start',
+        [SocialAuthController::class, 'startInstagram']
+    );
+});
 });

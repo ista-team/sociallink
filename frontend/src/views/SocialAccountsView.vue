@@ -1,6 +1,13 @@
 <template>
   <AppLayout :page-title="`Social Accounts — ${workspaceStore.activeWorkspace?.name ?? ''}`">
     <div class="animate-fade-in">
+    <div v-if="successMessage" class="alert alert-success mb-16">
+  {{ successMessage }}
+</div>
+
+<div v-if="connectionErrorMessage" class="alert alert-error mb-16">
+  {{ connectionErrorMessage }}
+</div>
       <div class="page-header">
         <div>
           <div class="page-title">Social Accounts</div>
@@ -24,52 +31,95 @@
         <button class="btn btn-primary" @click="showConnect = true">Connect your first account</button>
       </div>
 
-      <div v-else class="card-grid">
+<div v-else class="card-grid">
+  <div
+    v-for="acc in accounts"
+    :key="acc.id"
+    class="card"
+    style="position: relative;"
+  >
+    <!-- Point de statut -->
+    <div
+      class="dot"
+      :class="isAccountActive(acc) ? 'dot-success' : 'dot-danger'"
+      style="position: absolute; top: 16px; right: 16px;"
+    ></div>
+
+    <!-- Avatar + plateforme + nom -->
+    <div class="flex items-center gap-12 mb-14">
+      <img
+        v-if="acc.avatar"
+        :src="acc.avatar"
+        :alt="acc.provider_name ?? 'Compte Facebook'"
+        class="social-account-avatar"
+      />
+
+      <div
+        v-else
+        class="stat-card__icon"
+        :style="{
+          width: '44px',
+          height: '44px',
+          borderRadius: '12px',
+          background: platformBg(normalizePlatform(acc.provider)),
+        }"
+      >
+        <span style="font-size: 19px;">
+          {{ platformEmoji(normalizePlatform(acc.provider)) }}
+        </span>
+      </div>
+
+      <div>
         <div
-          v-for="acc in accounts"
-          :key="acc.id"
-          class="card"
-          style="position:relative;"
+          style="
+            font-size: 14px;
+            font-weight: 700;
+            color: var(--text-heading);
+          "
         >
-          <!-- Status dot -->
-          <div
-            class="dot"
-            :class="acc.is_active ? 'dot-success' : 'dot-danger'"
-            style="position:absolute; top:16px; right:16px;"
-          ></div>
+          {{ platformLabel(normalizePlatform(acc.provider)) }}
+        </div>
 
-          <!-- Platform icon + name -->
-          <div class="flex items-center gap-12 mb-14">
-            <div
-              class="stat-card__icon"
-              :style="{
-                width: '44px', height: '44px', borderRadius: '12px',
-                background: platformBg(acc.platform),
-              }"
-            >
-              <span style="font-size:19px;">{{ platformEmoji(acc.platform) }}</span>
-            </div>
-            <div>
-              <div style="font-size:14px; font-weight:700; color:var(--text-heading);">{{ platformLabel(acc.platform) }}</div>
-              <div class="text-xs text-muted">{{ acc.account_name ?? acc.account_id ?? 'Unknown' }}</div>
-            </div>
-          </div>
-
-          <div class="flex gap-8 mb-12">
-            <span :class="['badge', acc.is_active ? 'badge-active' : 'badge-inactive']">
-              {{ acc.is_active ? 'Active' : 'Inactive' }}
-            </span>
-          </div>
-
-          <div v-if="acc.token_expires_at" class="text-xs text-muted mb-14">
-            Token expires {{ formatDate(acc.token_expires_at) }}
-          </div>
-
-          <button class="btn btn-danger btn-sm w-full" @click="handleDisconnect(acc.id)">
-            Disconnect
-          </button>
+        <div class="text-xs text-muted">
+          {{
+            acc.provider_name
+              ?? acc.provider_user_id
+              ?? 'Compte sans nom'
+          }}
         </div>
       </div>
+    </div>
+
+    <!-- Statut -->
+    <div class="flex gap-8 mb-12">
+      <span
+        :class="[
+          'badge',
+          isAccountActive(acc)
+            ? 'badge-active'
+            : 'badge-inactive'
+        ]"
+      >
+        {{ isAccountActive(acc) ? 'Active' : 'Inactive' }}
+      </span>
+    </div>
+
+    <!-- Date d’expiration -->
+    <div
+      v-if="acc.token_expires_at"
+      class="text-xs text-muted mb-14"
+    >
+      Token expires {{ formatDate(acc.token_expires_at) }}
+    </div>
+
+    <button
+      class="btn btn-danger btn-sm w-full"
+      @click="handleDisconnect(acc.id)"
+    >
+      Disconnect
+    </button>
+  </div>
+</div>
     </div>
 
     <!-- Connect modal -->
@@ -115,7 +165,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/AppLayout.vue'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useApi } from '@/composables/useApi'
@@ -123,12 +173,15 @@ import apiClient from '@/lib/apiClient'
 import type { SocialAccount, Platform } from '@/types'
 
 const route          = useRoute()
+const router = useRouter()
 const workspaceStore = useWorkspaceStore()
 const workspaceId    = computed(() => Number(route.params.workspaceId))
 
 const { loading, error, execute } = useApi<SocialAccount[]>()
 const accounts    = ref<SocialAccount[]>([])
 const showConnect = ref(false)
+const successMessage = ref('')
+const connectionErrorMessage = ref('')
 
 async function loadAccounts() {
   const result = await execute(() => apiClient.get(`/workspaces/${workspaceId.value}/social-accounts`))
@@ -141,14 +194,65 @@ async function handleDisconnect(id: number) {
   accounts.value = accounts.value.filter((a) => a.id !== id)
 }
 
-function connectPlatform(p: Platform) {
-  // Real OAuth redirect would happen here
-  alert(`OAuth flow for ${p} will be implemented via the backend.`)
-  showConnect.value = false
+async function connectPlatform(p: Platform) {
+  if (p !== 'facebook' && p !== 'instagram') {
+    alert(`OAuth flow for ${p} will be implemented later.`)
+    showConnect.value = false
+    return
+  }
+
+  try {
+    const token = localStorage.getItem('auth_token')
+
+    if (!token) {
+      throw new Error("Aucun token d'authentification trouvé.")
+    }
+
+    const endpoint =
+      p === 'facebook'
+        ? 'https://reseller-smirk-hydroxide.ngrok-free.dev/api/social-auth/facebook/start'
+        : 'https://reseller-smirk-hydroxide.ngrok-free.dev/api/social-auth/instagram/start'
+
+    const response = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        workspace_id: workspaceId.value,
+      }),
+    })
+
+    const data = await response.json()
+
+    if (!response.ok) {
+      throw new Error(
+        data.message || `Impossible de connecter ${p}.`
+      )
+    }
+
+    window.location.href = data.url
+  } catch (error) {
+    console.error(error)
+
+    connectionErrorMessage.value =
+      error instanceof Error
+        ? error.message
+        : `Impossible de connecter ${p}.`
+  }
 }
 
-const platforms: Platform[] = ['facebook','instagram','twitter','linkedin','tiktok','youtube','pinterest']
-
+const platforms: Platform[] = [
+  'facebook',
+  'instagram',
+  'twitter',
+  'linkedin',
+  'tiktok',
+  'youtube',
+  'pinterest',
+]
 const platformLabels: Record<Platform, string> = {
   facebook:'Facebook', instagram:'Instagram', twitter:'Twitter/X',
   linkedin:'LinkedIn', tiktok:'TikTok', youtube:'YouTube', pinterest:'Pinterest',
@@ -162,13 +266,90 @@ const platformBgs: Record<Platform, string> = {
   linkedin:'rgba(10,102,194,0.15)', tiktok:'rgba(255,255,255,0.1)', youtube:'rgba(255,0,0,0.15)', pinterest:'rgba(230,0,35,0.15)',
 }
 
-function platformLabel(p: Platform) { return platformLabels[p] ?? p }
-function platformEmoji(p: Platform) { return platformEmojis[p] ?? '🌐' }
-function platformBg(p: Platform)    { return platformBgs[p] ?? 'rgba(139,92,246,0.15)' }
-
-function formatDate(iso: string) {
-  return new Date(iso).toLocaleDateString(undefined, { day:'numeric', month:'short', year:'numeric' })
+function platformLabel(p: Platform) {
+  return platformLabels[p] ?? p
 }
 
-onMounted(loadAccounts)
+function platformEmoji(p: Platform) {
+  return platformEmojis[p] ?? '🌐'
+}
+
+function platformBg(p: Platform) {
+  return platformBgs[p] ?? 'rgba(139,92,246,0.15)'
+}
+
+function normalizePlatform(provider: string): Platform {
+  const supportedPlatforms: Platform[] = [
+    'facebook',
+    'instagram',
+    'twitter',
+    'linkedin',
+    'tiktok',
+    'youtube',
+    'pinterest',
+  ]
+
+  if (supportedPlatforms.includes(provider as Platform)) {
+    return provider as Platform
+  }
+
+  return 'facebook'
+}
+
+function isAccountActive(account: SocialAccount): boolean {
+  if (!account.token_expires_at) {
+    return true
+  }
+
+  return new Date(account.token_expires_at).getTime() > Date.now()
+}
+
+function formatDate(iso: string) {
+  return new Date(iso).toLocaleDateString(undefined, {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  })
+}
+
+onMounted(async () => {
+  if (route.query.facebook === 'success') {
+    successMessage.value =
+      'Compte Facebook connecté avec succès.'
+  }
+
+  if (route.query.facebook === 'error') {
+    connectionErrorMessage.value =
+      'La connexion Facebook a échoué.'
+  }
+
+  if (route.query.instagram === 'success') {
+    successMessage.value =
+      'Compte Instagram connecté avec succès.'
+  }
+
+  if (route.query.instagram === 'error') {
+    connectionErrorMessage.value =
+      'La connexion Instagram a échoué.'
+  }
+
+  await loadAccounts()
+
+  if (route.query.facebook || route.query.instagram) {
+    await router.replace({
+      path: route.path,
+    })
+  }
+})
+
+
 </script>
+<style scoped>
+.social-account-avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+</style>

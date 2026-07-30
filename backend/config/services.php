@@ -44,6 +44,17 @@ return [
     'auth_value'     => env('N8N_WEBHOOK_AUTH_HEADER_VALUE'),
     'webhook_secret' => env('N8N_WEBHOOK_SECRET'), // Keeping for legacy webhooks that might still use this
 ],
+'facebook' => [
+    'client_id' => env('FACEBOOK_CLIENT_ID'),
+    'client_secret' => env('FACEBOOK_CLIENT_SECRET'),
+    'redirect' => env('FACEBOOK_REDIRECT_URI'),
+],
+
+'instagram' => [
+    'client_id' => env('INSTAGRAM_CLIENT_ID'),
+    'client_secret' => env('INSTAGRAM_CLIENT_SECRET'),
+    'redirect' => env('INSTAGRAM_REDIRECT_URI'),
+],
 
 ];
 

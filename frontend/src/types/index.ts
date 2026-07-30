@@ -62,18 +62,21 @@ export interface BrandProfile {
 // ─── Social Account ────────────────────────────────────────────────────────────
 export interface SocialAccount {
   id: number
-  workspace_id: number
-  platform: Platform
-  account_name: string | null
-  account_id: string | null
-  is_active: boolean
+  user_id: number
+  workspace_id: number | null
+  provider: string
+  provider_user_id: string
+  provider_name: string | null
+  provider_email: string | null
+  avatar: string | null
   token_expires_at: string | null
   metadata: Record<string, unknown> | null
   created_at: string
   updated_at: string
+}
   // access_token and refresh_token are intentionally excluded:
   // they are $hidden on the Laravel model and must never reach the frontend.
-}
+
 
 // ─── Content Strategy ──────────────────────────────────────────────────────────
 export interface ContentStrategy {
