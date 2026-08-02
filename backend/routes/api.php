@@ -8,6 +8,7 @@ use App\Http\Controllers\Api\SocialAccountController;
 use App\Http\Controllers\Api\ContentStrategyController;
 use App\Http\Controllers\Api\AiController;
 use App\Http\Controllers\Api\PublicationController;
+use App\Http\Controllers\Api\PostController;
 use App\Http\Controllers\Api\SchedulingController;
 use App\Http\Controllers\Api\ContentGenerationController;
 use App\Http\Controllers\SocialAuthController;
@@ -27,6 +28,9 @@ Route::post('/n8n/webhook', [AiController::class, 'webhook']);
 
 // ─── Protected routes ────────────────────────────────────────────────────────
 Route::middleware('auth:sanctum')->group(function () {
+
+    // Direct Post routes
+    Route::post('/posts/{id}/improve', [PostController::class, 'improveDirect']);
 
     // Module 1 – Auth
     Route::get('/user',    [AuthController::class, 'user']);
@@ -69,13 +73,29 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::post('/improve',  [AiController::class, 'improve']);
     });
 
-    // Module 7 – Publications
+    // Module 7 – Publications & Posts
     Route::prefix('workspaces/{workspaceId}/publications')->group(function () {
         Route::get('/',        [PublicationController::class, 'index']);
         Route::post('/',       [PublicationController::class, 'store']);
         Route::get('/{id}',    [PublicationController::class, 'show']);
         Route::put('/{id}',    [PublicationController::class, 'update']);
         Route::delete('/{id}', [PublicationController::class, 'destroy']);
+
+        // Publish & Improve
+        Route::post('/{id}/publish', [PublicationController::class, 'publish']);
+        Route::post('/{id}/improve', [PublicationController::class, 'improve']);
+    });
+
+    Route::prefix('workspaces/{workspaceId}/posts')->group(function () {
+        Route::get('/',        [PostController::class, 'index']);
+        Route::post('/',       [PostController::class, 'store']);
+        Route::get('/{id}',    [PostController::class, 'show']);
+        Route::put('/{id}',    [PostController::class, 'update']);
+        Route::delete('/{id}', [PostController::class, 'destroy']);
+
+        // Publish & Improve
+        Route::post('/{id}/publish', [PostController::class, 'publish']);
+        Route::post('/{id}/improve', [PostController::class, 'improve']);
     });
 
     // Module 8 – Scheduling
@@ -90,16 +110,7 @@ Route::middleware('auth:sanctum')->group(function () {
     // Module 9 – Content Generation
     Route::post('/workspaces/{workspaceId}/generate-content', [ContentGenerationController::class, 'generate']);
 
-    Route::middleware('auth:sanctum')->group(function () {
-    Route::post(
-        '/social-auth/facebook/start',
-        [SocialAuthController::class, 'start']
-    );
-});
-Route::middleware('auth:sanctum')->group(function () {
-    Route::post(
-        '/social-auth/instagram/start',
-        [SocialAuthController::class, 'startInstagram']
-    );
-});
+    // Module 10 – Social OAuth
+    Route::post('/social-auth/facebook/start',  [SocialAuthController::class, 'start']);
+    Route::post('/social-auth/instagram/start', [SocialAuthController::class, 'startInstagram']);
 });

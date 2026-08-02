@@ -3,6 +3,10 @@
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\SocialAuthController;
 
+Route::get('/', function () {
+    return response()->json(['status' => 'ok', 'message' => 'SocialLink API']);
+});
+
 Route::get('/auth/facebook', [SocialAuthController::class, 'redirect']);
 Route::get('/auth/facebook/callback', [SocialAuthController::class, 'callback']);
 

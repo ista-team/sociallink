@@ -33,6 +33,32 @@ class Publication extends Model
         'published_at' => 'datetime',
     ];
 
+    protected $appends = ['content', 'image_url'];
+
+    public function getContentAttribute(): ?string
+    {
+        return $this->body;
+    }
+
+    public function setContentAttribute(?string $value): void
+    {
+        $this->attributes['body'] = $value;
+    }
+
+    public function getImageUrlAttribute(): ?string
+    {
+        $mediaUrls = $this->media_urls;
+        if (is_string($mediaUrls)) {
+            $mediaUrls = json_decode($mediaUrls, true);
+        }
+        return is_array($mediaUrls) && !empty($mediaUrls) ? $mediaUrls[0] : null;
+    }
+
+    public function setImageUrlAttribute(?string $value): void
+    {
+        $this->attributes['media_urls'] = json_encode($value ? [$value] : []);
+    }
+
     public function workspace(): BelongsTo
     {
         return $this->belongsTo(Workspace::class);

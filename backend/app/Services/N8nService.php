@@ -23,6 +23,22 @@ class N8nService
         );
     }
 
+    public function publishPost(array $payload): array
+    {
+        return $this->callWorkflow(
+            config('services.n8n.publish_url'),
+            $payload
+        );
+    }
+
+    public function improvePost(array $payload): array
+    {
+        return $this->callWorkflow(
+            config('services.n8n.improve_url'),
+            $payload
+        );
+    }
+
     private function callWorkflow(?string $url, array $payload): array
     {
         if (!$url) {

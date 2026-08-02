@@ -8,7 +8,7 @@ return new class extends Migration
 {
     public function up(): void
     {
-        Schema::dropIfExists('social_accounts');
+        \Illuminate\Support\Facades\DB::statement('DROP TABLE IF EXISTS social_accounts CASCADE');
 
         Schema::create('social_accounts', function (Blueprint $table) {
             $table->id();

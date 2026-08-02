@@ -29,22 +29,40 @@ class SocialAccountController extends Controller
             ->findOrFail($workspaceId);
 
         $validated = $request->validate([
-            'platform'         => ['required', 'string', 'in:facebook,instagram,twitter,linkedin,tiktok,youtube,pinterest'],
-            'account_name'     => ['nullable', 'string', 'max:255'],
+            'provider'         => ['nullable', 'string'],
+            'platform'         => ['nullable', 'string'],
+            'provider_user_id' => ['nullable', 'string', 'max:255'],
             'account_id'       => ['nullable', 'string', 'max:255'],
+            'provider_name'    => ['nullable', 'string', 'max:255'],
+            'account_name'     => ['nullable', 'string', 'max:255'],
+            'provider_email'   => ['nullable', 'string', 'email'],
+            'avatar'           => ['nullable', 'string'],
             'access_token'     => ['nullable', 'string'],
             'refresh_token'    => ['nullable', 'string'],
             'token_expires_at' => ['nullable', 'date'],
-            'is_active'        => ['nullable', 'boolean'],
             'metadata'         => ['nullable', 'array'],
         ]);
 
+        $provider = $validated['provider'] ?? $validated['platform'] ?? 'facebook';
+        $providerUserId = $validated['provider_user_id'] ?? $validated['account_id'] ?? (string) time();
+        $providerName = $validated['provider_name'] ?? $validated['account_name'] ?? null;
+
         $account = $workspace->socialAccounts()->updateOrCreate(
             [
-                'platform'   => $validated['platform'],
-                'account_id' => $validated['account_id'] ?? null,
+                'user_id'          => $request->user()->id,
+                'workspace_id'     => $workspace->id,
+                'provider'         => $provider,
+                'provider_user_id' => $providerUserId,
             ],
-            $validated
+            [
+                'provider_name'    => $providerName,
+                'provider_email'   => $validated['provider_email'] ?? null,
+                'avatar'           => $validated['avatar'] ?? null,
+                'access_token'     => $validated['access_token'] ?? 'mock_token',
+                'refresh_token'    => $validated['refresh_token'] ?? null,
+                'token_expires_at' => $validated['token_expires_at'] ?? null,
+                'metadata'         => $validated['metadata'] ?? null,
+            ]
         );
 
         return response()->json([
@@ -77,19 +95,25 @@ class SocialAccountController extends Controller
         $account = $workspace->socialAccounts()->findOrFail($id);
 
         $validated = $request->validate([
+            'provider_name'    => ['nullable', 'string', 'max:255'],
             'account_name'     => ['nullable', 'string', 'max:255'],
+            'provider_email'   => ['nullable', 'string', 'email'],
+            'avatar'           => ['nullable', 'string'],
             'access_token'     => ['nullable', 'string'],
             'refresh_token'    => ['nullable', 'string'],
             'token_expires_at' => ['nullable', 'date'],
-            'is_active'        => ['nullable', 'boolean'],
             'metadata'         => ['nullable', 'array'],
         ]);
 
-        $account->update($validated);
+        if (isset($validated['account_name']) && !isset($validated['provider_name'])) {
+            $validated['provider_name'] = $validated['account_name'];
+            unset($validated['account_name']);
+        }
+
+        $account->update(array_filter($validated, fn($value) => $value !== null));
 
         return response()->json([
             'message'        => 'Compte social mis à jour avec succès',
-            // Fix #7: always hide sensitive tokens in API responses
             'social_account' => $account->makeHidden(['access_token', 'refresh_token']),
         ]);
 
