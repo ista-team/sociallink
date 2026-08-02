@@ -164,9 +164,10 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppLayout from '@/components/AppLayout.vue'
+import { useAuthStore } from '@/stores/authStore'
 import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { useApi } from '@/composables/useApi'
 import apiClient from '@/lib/apiClient'
@@ -174,8 +175,47 @@ import type { SocialAccount, Platform } from '@/types'
 
 const route          = useRoute()
 const router = useRouter()
+const authStore      = useAuthStore()
 const workspaceStore = useWorkspaceStore()
-const workspaceId    = computed(() => Number(route.params.workspaceId))
+
+function getRawQueryParams(): Record<string, string> {
+  const params: Record<string, string> = {}
+
+  if (typeof window !== 'undefined' && window.location) {
+    if (window.location.search) {
+      const searchParams = new URLSearchParams(window.location.search)
+      searchParams.forEach((val, key) => {
+        params[key] = val
+      })
+    }
+
+    if (window.location.hash) {
+      const hashStr = window.location.hash.replace(/^#_?/, '')
+      if (hashStr.includes('=')) {
+        const hashParams = new URLSearchParams(hashStr.startsWith('?') ? hashStr : '?' + hashStr)
+        hashParams.forEach((val, key) => {
+          if (!params[key]) {
+            params[key] = val
+          }
+        })
+      }
+    }
+  }
+
+  for (const [key, val] of Object.entries(route.query)) {
+    if (!params[key] && typeof val === 'string') {
+      params[key] = val
+    }
+  }
+
+  return params
+}
+
+const workspaceId = computed(() => {
+  const rawQuery = getRawQueryParams()
+  const rawId = route.params.workspaceId || rawQuery.workspace_id || workspaceStore.activeWorkspace?.id || 0
+  return Number(rawId)
+})
 
 const { loading, error, execute } = useApi<SocialAccount[]>()
 const accounts    = ref<SocialAccount[]>([])
@@ -184,8 +224,20 @@ const successMessage = ref('')
 const connectionErrorMessage = ref('')
 
 async function loadAccounts() {
-  const result = await execute(() => apiClient.get(`/workspaces/${workspaceId.value}/social-accounts`))
-  if (result) accounts.value = Array.isArray(result) ? result : (result as unknown as { data: SocialAccount[] }).data ?? []
+  if (!workspaceId.value) {
+    console.warn('[SocialAccountsView] loadAccounts skipped — workspaceId is 0 or undefined')
+    return
+  }
+  console.log(`[SocialAccountsView] Fetching social accounts for workspaceId: ${workspaceId.value}...`)
+  try {
+    const result = await execute(() => apiClient.get(`/workspaces/${workspaceId.value}/social-accounts`))
+    console.log('[SocialAccountsView] loadAccounts API result:', result)
+    if (result) {
+      accounts.value = Array.isArray(result) ? result : (result as unknown as { data: SocialAccount[] }).data ?? []
+    }
+  } catch (err) {
+    console.error('[SocialAccountsView] loadAccounts failed with error:', err)
+  }
 }
 
 async function handleDisconnect(id: number) {
@@ -193,6 +245,90 @@ async function handleDisconnect(id: number) {
   await apiClient.delete(`/workspaces/${workspaceId.value}/social-accounts/${id}`)
   accounts.value = accounts.value.filter((a) => a.id !== id)
 }
+
+async function handleOAuthCallback() {
+  if (typeof window !== 'undefined' && (window.location.hash === '#_' || window.location.hash === '#_=_')) {
+    window.history.replaceState(null, '', window.location.pathname + window.location.search)
+  }
+
+  const q = getRawQueryParams()
+
+  console.log('=== OAUTH CALLBACK DEBUG ===')
+  console.log('Raw Query Params:', q)
+  console.log('Vue Route Query Params:', route.query)
+
+  if (q.auth_token) {
+    console.log('[SocialAccountsView] Restoring auth_token from OAuth callback query')
+    localStorage.setItem('auth_token', q.auth_token)
+    authStore.token = q.auth_token
+  }
+
+  const isSuccess =
+    q.status === 'success' ||
+    q.status === 'connected' ||
+    q.success === 'true' ||
+    q.facebook === 'success' ||
+    q.instagram === 'success'
+
+  const isError =
+    q.status === 'error' ||
+    q.facebook === 'error' ||
+    q.instagram === 'error'
+
+  const errorMsg = q.msg ? decodeURIComponent(q.msg) : ''
+
+  if (q.instagram === 'success') {
+    successMessage.value = 'Compte Instagram connecté avec succès.'
+    console.log('Instagram Success Triggered')
+  } else if (q.instagram === 'error') {
+    connectionErrorMessage.value = errorMsg ? `La connexion Instagram a échoué: ${errorMsg}` : 'La connexion Instagram a échoué.'
+    console.log('Instagram Error Triggered')
+  } else if (q.facebook === 'success') {
+    successMessage.value = 'Compte Facebook connecté avec succès.'
+    console.log('Facebook Success Triggered')
+  } else if (q.facebook === 'error') {
+    connectionErrorMessage.value = errorMsg ? `La connexion Facebook a échoué: ${errorMsg}` : 'La connexion Facebook a échoué.'
+    console.log('Facebook Error Triggered')
+  } else if (isSuccess) {
+    successMessage.value = 'Compte social connecté avec succès.'
+    console.log('Generic Success Triggered')
+  } else if (isError) {
+    connectionErrorMessage.value = errorMsg ? `La connexion au compte social a échoué: ${errorMsg}` : 'La connexion au compte social a échoué.'
+    console.log('Generic Error Triggered')
+  }
+
+  await loadAccounts()
+
+  if (isSuccess || isError || q.facebook || q.instagram || q.status || q.success || q.auth_token || q.msg) {
+    setTimeout(async () => {
+      await router.replace({
+        path: route.path,
+      })
+    }, 4000)
+  }
+}
+
+watch(
+  () => route.params.workspaceId,
+  async (newId) => {
+    if (newId) {
+      await loadAccounts()
+    }
+  }
+)
+
+watch(
+  () => route.query,
+  async (newQuery) => {
+    if (newQuery.status || newQuery.facebook || newQuery.instagram || newQuery.success || newQuery.auth_token) {
+      await handleOAuthCallback()
+    }
+  }
+)
+
+onMounted(async () => {
+  await handleOAuthCallback()
+})
 
 async function connectPlatform(p: Platform) {
   if (p !== 'facebook' && p !== 'instagram') {
@@ -202,45 +338,33 @@ async function connectPlatform(p: Platform) {
   }
 
   try {
-    const token = localStorage.getItem('auth_token')
-
-    if (!token) {
-      throw new Error("Aucun token d'authentification trouvé.")
-    }
-
     const endpoint =
       p === 'facebook'
-        ? 'https://reseller-smirk-hydroxide.ngrok-free.dev/api/social-auth/facebook/start'
-        : 'https://reseller-smirk-hydroxide.ngrok-free.dev/api/social-auth/instagram/start'
+        ? '/social-auth/facebook/start'
+        : '/social-auth/instagram/start'
 
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        workspace_id: workspaceId.value,
-      }),
+    const res = await apiClient.post<{ url: string }>(endpoint, {
+      workspace_id: workspaceId.value,
+      frontend_url: window.location.origin,
     })
 
-    const data = await response.json()
-
-    if (!response.ok) {
-      throw new Error(
-        data.message || `Impossible de connecter ${p}.`
-      )
+    if (res.data?.url) {
+      window.location.href = res.data.url
+    } else {
+      throw new Error(`Impossible de connecter ${p}.`)
     }
+  } catch (err: unknown) {
+    console.error(err)
 
-    window.location.href = data.url
-  } catch (error) {
-    console.error(error)
-
-    connectionErrorMessage.value =
-      error instanceof Error
-        ? error.message
-        : `Impossible de connecter ${p}.`
+    if (err && typeof err === 'object' && 'response' in err) {
+      const axiosError = err as { response?: { data?: { message?: string } } }
+      connectionErrorMessage.value =
+        axiosError.response?.data?.message ?? `Impossible de connecter ${p}.`
+    } else if (err instanceof Error) {
+      connectionErrorMessage.value = err.message
+    } else {
+      connectionErrorMessage.value = `Impossible de connecter ${p}.`
+    }
   }
 }
 
@@ -312,35 +436,7 @@ function formatDate(iso: string) {
   })
 }
 
-onMounted(async () => {
-  if (route.query.facebook === 'success') {
-    successMessage.value =
-      'Compte Facebook connecté avec succès.'
-  }
 
-  if (route.query.facebook === 'error') {
-    connectionErrorMessage.value =
-      'La connexion Facebook a échoué.'
-  }
-
-  if (route.query.instagram === 'success') {
-    successMessage.value =
-      'Compte Instagram connecté avec succès.'
-  }
-
-  if (route.query.instagram === 'error') {
-    connectionErrorMessage.value =
-      'La connexion Instagram a échoué.'
-  }
-
-  await loadAccounts()
-
-  if (route.query.facebook || route.query.instagram) {
-    await router.replace({
-      path: route.path,
-    })
-  }
-})
 
 
 </script>

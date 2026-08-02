@@ -1,6 +1,14 @@
 <template>
   <AppLayout page-title="Workspaces">
     <div class="animate-fade-in">
+      <div v-if="successMessage" class="alert alert-success mb-16">
+        {{ successMessage }}
+      </div>
+
+      <div v-if="connectionErrorMessage" class="alert alert-error mb-16">
+        {{ connectionErrorMessage }}
+      </div>
+
       <div class="page-header">
         <div>
           <div class="page-title">Workspaces</div>
@@ -197,7 +205,27 @@ function formatDate(iso: string) {
   return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 }
 
-onMounted(fetchWorkspaces)
+const successMessage = ref('')
+const connectionErrorMessage = ref('')
+
+onMounted(async () => {
+  await fetchWorkspaces()
+
+  if (typeof window !== 'undefined' && window.location.search) {
+    const searchParams = new URLSearchParams(window.location.search)
+    const status = searchParams.get('status')
+    const instagram = searchParams.get('instagram')
+    const facebook = searchParams.get('facebook')
+    const msg = searchParams.get('msg')
+    const errorMsg = msg ? decodeURIComponent(msg) : ''
+
+    if (instagram === 'success' || facebook === 'success' || status === 'success') {
+      successMessage.value = 'Compte social connecté avec succès.'
+    } else if (instagram === 'error' || facebook === 'error' || status === 'error') {
+      connectionErrorMessage.value = errorMsg ? `Erreur de connexion OAuth: ${errorMsg}` : 'La connexion OAuth a échoué.'
+    }
+  }
+})
 
 // ─── Extended composable wrapping ─────────────────────────────────────────────
 function useExtended() {

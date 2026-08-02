@@ -82,6 +82,23 @@
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
                   </button>
+                  <button
+                    v-if="post.status === 'draft'"
+                    class="btn btn-accent btn-sm"
+                    :disabled="publishing"
+                    @click="handlePublish(post)"
+                    data-tooltip="Publish Now"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2L11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                  </button>
+                  <button
+                    v-if="post.status === 'draft'"
+                    class="btn btn-improve btn-sm"
+                    @click="openImprove(post)"
+                    data-tooltip="Improve with AI"
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 6.91-1.01L12 2z"/></svg>
+                  </button>
                   <button class="btn btn-ghost btn-sm" @click="openEdit(post)" data-tooltip="Edit">
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 00-2 2v14a2 2 0 002 2h14a2 2 0 002-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 013 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                   </button>
@@ -225,6 +242,70 @@
         </div>
       </div>
     </Teleport>
+
+    <!-- ─── Improve Post modal ──────────────────────────────────────────────── -->
+    <Teleport to="body">
+      <div v-if="improvingPost" class="modal-overlay" @click.self="improvingPost = null">
+        <div class="modal" style="max-width:480px;">
+          <div class="modal-header">
+            <h3 class="modal-title">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--accent-light)" stroke-width="2" style="vertical-align:middle;margin-right:6px;">
+                <path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 6.91-1.01L12 2z"/>
+              </svg>
+              Improve Post with AI
+            </h3>
+            <button class="modal-close" @click="improvingPost = null">&times;</button>
+          </div>
+
+          <div class="modal-body" style="display:flex;flex-direction:column;gap:18px;">
+            <!-- Target selection -->
+            <div class="form-group">
+              <label class="form-label">What to improve</label>
+              <div class="improve-options">
+                <label class="improve-option" :class="{ active: improveForm.target === 'caption' }">
+                  <input type="radio" v-model="improveForm.target" value="caption" />
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                  <span>Caption</span>
+                </label>
+                <label class="improve-option" :class="{ active: improveForm.target === 'image' }">
+                  <input type="radio" v-model="improveForm.target" value="image" />
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+                  <span>Image</span>
+                </label>
+                <label class="improve-option" :class="{ active: improveForm.target === 'both' }">
+                  <input type="radio" v-model="improveForm.target" value="both" />
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 6.91-1.01L12 2z"/></svg>
+                  <span>Both</span>
+                </label>
+              </div>
+            </div>
+
+            <!-- Custom instruction -->
+            <div class="form-group">
+              <label class="form-label">Custom instruction <span class="text-muted">(optional)</span></label>
+              <textarea
+                v-model="improveForm.instruction"
+                class="form-textarea"
+                placeholder="e.g. Make it more professional, add relevant emojis, shorter copy…"
+                style="min-height:80px;"
+              ></textarea>
+            </div>
+
+            <!-- Error -->
+            <div v-if="improveError" class="alert alert-error">{{ improveError }}</div>
+          </div>
+
+          <div class="modal-footer">
+            <button class="btn btn-secondary" @click="improvingPost = null">Cancel</button>
+            <button class="btn btn-primary" :disabled="improving" @click="handleImprove">
+              <span v-if="improving" class="spinner" style="width:14px;height:14px;"></span>
+              <svg v-else width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:4px;"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87L18.18 22 12 18.56 5.82 22 7 14.14l-5-4.87 6.91-1.01L12 2z"/></svg>
+              Apply Improvements
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </AppLayout>
 </template>
 
@@ -245,7 +326,9 @@ const workspaceId    = computed(() => Number(route.params.workspaceId))
 const {
   loading, error, fieldErrors,
   loadingAi, aiError,
+  publishing, improving, improveError, publishError,
   fetchPublications, createDraft, updatePost, deletePost,
+  publishPost, improvePost,
   schedulePost, generateWithAi,
 } = usePosts(workspaceId.value)
 
@@ -398,6 +481,35 @@ async function handleSchedule() {
   })
   scheduling.value     = false
   schedulingPost.value = null
+}
+
+// ─── Publish actions ────────────────────────────────────────────────────────
+async function handlePublish(post: Publication) {
+  if (!confirm('Are you sure you want to publish this post immediately?')) return
+  await publishPost(post.id)
+}
+
+// ─── Improve modal ──────────────────────────────────────────────────────────
+const improvingPost = ref<Publication | null>(null)
+const improveForm = ref({ target: 'both' as 'caption'|'image'|'both', instruction: '' })
+
+function openImprove(post: Publication) {
+  improvingPost.value = post
+  improveForm.value = { target: 'both', instruction: '' }
+}
+
+async function handleImprove() {
+  if (!improvingPost.value) return
+  await improvePost(improvingPost.value.id, {
+    target: improveForm.value.target,
+    custom_instruction: improveForm.value.instruction,
+  })
+  
+  // If the API call succeeded and didn't throw an error to useApi, 
+  // the post in the store is updated automatically.
+  if (!improveError.value) {
+    improvingPost.value = null
+  }
 }
 
 // ─── Pagination ────────────────────────────────────────────────────────────────

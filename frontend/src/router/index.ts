@@ -80,6 +80,14 @@ const router = createRouter({
 router.beforeEach((to) => {
   const authStore = useAuthStore()
 
+  // Extract auth_token from URL query parameters if present (e.g. from OAuth callback redirects)
+  const searchParams = new URLSearchParams(window.location.search)
+  const rawToken = searchParams.get('auth_token') || (to.query.auth_token as string)
+  if (rawToken) {
+    localStorage.setItem('auth_token', rawToken)
+    authStore.token = rawToken
+  }
+
   if (to.meta.requiresAuth && !authStore.isAuthenticated) {
     return { name: 'login' }
   }

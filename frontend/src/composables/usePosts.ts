@@ -24,6 +24,8 @@ export function usePosts(workspaceId: number) {
   const { execute: executeSingle } = useApi<{ message: string; publication: Publication }>()
   const { execute: executeSchedule } = useApi<{ message: string; scheduled_post: ScheduledPost }>()
   const { loading: loadingAi, error: aiError, execute: executeAi } = useApi<AiGenerateResponse>()
+  const { loading: publishing, error: publishError, execute: executePublish } = useApi<{ message: string; publication: Publication }>()
+  const { loading: improving, error: improveError, execute: executeImprove } = useApi<{ message: string; publication: Publication; improvements: { title?: string; caption?: string; image_url?: string } }>()
 
   const base = `/workspaces/${workspaceId}`
 
@@ -77,6 +79,35 @@ export function usePosts(workspaceId: number) {
       postStore.removePost(id)
     }
     return !!result
+  }
+
+  // ─── Publishing ───────────────────────────────────────────────────────────
+  // Sends the publish request to Laravel → Laravel proxies to n8n.
+
+  async function publishPost(id: number) {
+    const result = await executePublish(() =>
+      apiClient.post(`${base}/publications/${id}/publish`),
+    )
+    if (result) {
+      postStore.updatePost(result.publication)
+    }
+    return result?.publication ?? null
+  }
+
+  // ─── Improve Post ─────────────────────────────────────────────────────────
+  // Sends improvement request to Laravel → Laravel proxies to n8n.
+
+  async function improvePost(id: number, payload: {
+    target: 'caption' | 'image' | 'both'
+    custom_instruction?: string
+  }) {
+    const result = await executeImprove(() =>
+      apiClient.post(`${base}/publications/${id}/improve`, payload),
+    )
+    if (result) {
+      postStore.updatePost(result.publication)
+    }
+    return result ?? null
   }
 
   // ─── Scheduling ───────────────────────────────────────────────────────────
@@ -135,13 +166,19 @@ export function usePosts(workspaceId: number) {
   return {
     loading,
     loadingAi,
+    publishing,
+    improving,
     error,
     aiError,
+    publishError,
+    improveError,
     fieldErrors,
     fetchPublications,
     createDraft,
     updatePost,
     deletePost,
+    publishPost,
+    improvePost,
     schedulePost,
     cancelScheduledPost,
     generateWithAi,
