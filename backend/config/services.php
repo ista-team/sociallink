@@ -35,6 +35,7 @@ return [
         ],
     ],
 'n8n' => [
+    'base_url'       => env('N8N_BASE_URL', 'https://youssfiayman.app.n8n.cloud'),
     'strategy_url'   => env('N8N_CONTENT_STRATEGY_WEBHOOK_URL'),
     'brand_url'      => env('N8N_BRAND_PROFILE_WEBHOOK_URL'),
     'content_url'    => env('N8N_GENERATE_CONTENT_WEBHOOK_URL'),
@@ -43,7 +44,7 @@ return [
     'publish_url'    => env('N8N_PUBLISH_POST_WEBHOOK_URL'),
     'auth_header'    => env('N8N_WEBHOOK_AUTH_HEADER_NAME', 'X-SocialLink-Secret'),
     'auth_value'     => env('N8N_WEBHOOK_AUTH_HEADER_VALUE'),
-    'webhook_secret' => env('N8N_WEBHOOK_SECRET'), // Keeping for legacy webhooks that might still use this
+    'webhook_secret' => env('N8N_WEBHOOK_SECRET'),
 ],
 'facebook' => [
     'client_id' => env('FACEBOOK_CLIENT_ID'),
