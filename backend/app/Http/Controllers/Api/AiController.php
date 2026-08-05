@@ -208,11 +208,23 @@ class AiController extends Controller
                 $n8nService = app(\App\Services\N8nService::class);
                 $imageResult = $n8nService->generateImages($imagePayload);
                 
-                // Extract image URL
-                $extractImages = function (array $data) use (&$extractImages): array {
+                // Extract image URL or Base64 Data URI from n8n image result.
+                // FILTER_VALIDATE_URL rejects data:image/ strings, so we check both.
+                $isValidImageSource = fn(mixed $v): bool =>
+                    is_string($v) && trim($v) !== '' && trim($v) !== '...' &&
+                    (
+                        filter_var($v, FILTER_VALIDATE_URL) !== false ||
+                        str_starts_with($v, 'data:image/')
+                    );
+
+                $extractImages = function (array $data) use (&$extractImages, $isValidImageSource): array {
                     $results = [];
-                    if (isset($data['post_id']) && isset($data['image_url']) && is_string($data['image_url'])) {
+                    if (isset($data['post_id']) && isset($data['image_url']) && $isValidImageSource($data['image_url'])) {
                         $results[] = $data;
+                    }
+                    // Also check image_base64 field name
+                    if (isset($data['post_id']) && isset($data['image_base64']) && $isValidImageSource($data['image_base64'])) {
+                        $results[] = array_merge($data, ['image_url' => $data['image_base64']]);
                     }
                     foreach ($data as $value) {
                         if (is_array($value)) {
@@ -221,10 +233,17 @@ class AiController extends Controller
                     }
                     return $results;
                 };
-                
+
                 $extractedImages = $extractImages($imageResult);
                 if (!empty($extractedImages)) {
                     $generated['image_url'] = $extractedImages[0]['image_url'];
+                } else {
+                    // Fallback direct checks if not nested in post_id array (flat n8n response)
+                    if (isset($imageResult['image_url']) && $isValidImageSource($imageResult['image_url'])) {
+                        $generated['image_url'] = $imageResult['image_url'];
+                    } elseif (isset($imageResult['image_base64']) && $isValidImageSource($imageResult['image_base64'])) {
+                        $generated['image_url'] = $imageResult['image_base64'];
+                    }
                 }
             } catch (\Exception $e) {
                 Log::error('AiController::generate: Image generation failed', [
@@ -240,9 +259,19 @@ class AiController extends Controller
 
         // Optionally save as draft publication
         if ($request->boolean('save_as_draft', false)) {
+            // Determine image: may be a standard URL or Base64 Data URI
+            $imageUrl = $generated['image_url'] ?? $generated['image_base64'] ?? null;
+            $isValidImageSource = fn(mixed $v): bool =>
+                is_string($v) && trim($v) !== '' && trim($v) !== '...' &&
+                (
+                    filter_var($v, FILTER_VALIDATE_URL) !== false ||
+                    str_starts_with($v, 'data:image/')
+                );
+
             $publication = Publication::create([
                 'workspace_id' => $workspace->id,
                 'body'         => $generated['content'] ?? '',
+                'title'        => $generated['title'] ?? null,
                 'platform'     => $validated['platform'] ?? null,
                 'status'       => 'draft',
                 'ai_generated' => true,
@@ -250,10 +279,26 @@ class AiController extends Controller
                 'metadata'     => $generated,
             ]);
 
+            // Save image via the model mutator (setImageUrlAttribute → media_urls)
+            // Done separately so Base64 Data URIs and HTTPS URLs are both handled.
+            if ($imageUrl !== null && $isValidImageSource($imageUrl)) {
+                $publication->image_url = $imageUrl;
+                $publication->save();
+                Log::info('AiController::generate: image saved to draft', [
+                    'publication_id' => $publication->id,
+                    'type'           => str_starts_with($imageUrl, 'data:') ? 'base64' : 'url',
+                    'preview'        => mb_substr($imageUrl, 0, 80),
+                ]);
+            }
+
+            // Reload so response includes computed accessors (content, image_url)
+            $publication->refresh();
+
             return response()->json([
                 'message'     => 'Contenu généré et sauvegardé en brouillon',
                 'generated'   => $generated,
                 'publication' => $publication,
+                'post'        => $publication,
             ]);
         }
 

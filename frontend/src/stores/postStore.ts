@@ -43,7 +43,15 @@ export const usePostStore = defineStore('post', () => {
   function updatePost(updated: Publication) {
     const idx = posts.value.findIndex((p) => p.id === updated.id)
     if (idx !== -1) {
-      posts.value[idx] = updated
+      // Merge so local reactive fields not included in the response are preserved.
+      // Also sync body ← content and media_urls ← image_url if the server
+      // returns the computed accessor fields but not the raw DB columns.
+      const merged = { ...posts.value[idx], ...updated }
+      if (updated.content && !updated.body) merged.body = updated.content
+      if (updated.image_url && (!updated.media_urls || updated.media_urls.length === 0)) {
+        merged.media_urls = [updated.image_url]
+      }
+      posts.value[idx] = merged
     }
   }
 

@@ -65,6 +65,23 @@ class N8nService
         $response->throw();
 
         $rawBody = trim($response->body());
+
+        // n8n Respond-to-Webhook node can return an empty body on success (no output node).
+        // Treat empty body as a successful completion with no data to merge.
+        if ($rawBody === '') {
+            \Illuminate\Support\Facades\Log::info('N8nService: n8n returned empty body (treated as success)', [
+                'url'    => $url,
+                'status' => $response->status(),
+            ]);
+            return [];
+        }
+
+        \Illuminate\Support\Facades\Log::info('N8nService: raw n8n response', [
+            'url'      => $url,
+            'status'   => $response->status(),
+            'raw_body' => mb_substr($rawBody, 0, 1000),
+        ]);
+
         $data = $response->json();
 
         // If JSON decode failed, try stripping markdown code blocks
@@ -73,8 +90,18 @@ class N8nService
             $data = json_decode(trim($cleanBody), true);
         }
 
-        // Check if LLM output is wrapped in standard keys (text, output, response, content)
-        if (is_array($data)) {
+        // Only attempt to unwrap nested LLM text if the response does NOT already
+        // contain known top-level content keys. Unwrapping when those keys exist
+        // would discard the actual improved content returned by n8n.
+        $hasDirectContentKeys = is_array($data) && (
+            isset($data['improved_content']) ||
+            isset($data['content'])          ||
+            isset($data['caption'])          ||
+            isset($data['posts'])            ||
+            isset($data['title'])
+        );
+
+        if (is_array($data) && !$hasDirectContentKeys) {
             $nestedText = null;
             if (isset($data['content']['parts'][0]['text'])) {
                 $nestedText = $data['content']['parts'][0]['text'];
@@ -95,12 +122,15 @@ class N8nService
             }
         }
 
-        // If n8n returns an indexed array, just take the first item, OR keep the array?
-        // Wait, for generateContent, n8n might return an array of posts OR an object containing "posts".
-        // If it's an indexed array of objects with "title", wrap it in "posts" so the controller logic works.
+        // If n8n returns an indexed array of items, wrap in 'posts' or unwrap to first item.
         if (is_array($data) && isset($data[0]) && is_array($data[0])) {
-            // If the first item has 'title', it's likely the posts array
-            if (isset($data[0]['title']) || isset($data[0]['post_id'])) {
+            if (
+                isset($data[0]['title'])           ||
+                isset($data[0]['post_id'])          ||
+                isset($data[0]['content'])          ||
+                isset($data[0]['caption'])          ||
+                isset($data[0]['improved_content'])
+            ) {
                 $data = ['posts' => $data];
             } else {
                 $data = $data[0];

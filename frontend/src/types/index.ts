@@ -103,6 +103,11 @@ export interface Publication {
   content_strategy_id: number | null
   title: string | null
   body: string
+  // Computed accessors appended by Laravel ($appends):
+  //   content   → mirrors body (getContentAttribute)
+  //   image_url → mirrors media_urls[0] (getImageUrlAttribute)
+  content?: string | null
+  image_url?: string | null
   media_urls: string[] | null
   platform: Platform | null
   status: PostStatus

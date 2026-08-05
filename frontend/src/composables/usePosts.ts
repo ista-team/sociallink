@@ -25,7 +25,13 @@ export function usePosts(workspaceId: number) {
   const { execute: executeSchedule } = useApi<{ message: string; scheduled_post: ScheduledPost }>()
   const { loading: loadingAi, error: aiError, execute: executeAi } = useApi<AiGenerateResponse>()
   const { loading: publishing, error: publishError, execute: executePublish } = useApi<{ message: string; publication: Publication }>()
-  const { loading: improving, error: improveError, execute: executeImprove } = useApi<{ message: string; publication: Publication; improvements: { title?: string; caption?: string; image_url?: string } }>()
+  const { loading: improving, error: improveError, execute: executeImprove } = useApi<{
+    success: boolean
+    message: string
+    publication: Publication
+    post: Publication         // backend also returns 'post' as an alias
+    improvements: { title?: string; content?: string; caption?: string; image_url?: string }
+  }>()
 
   const base = `/workspaces/${workspaceId}`
 
@@ -105,7 +111,20 @@ export function usePosts(workspaceId: number) {
       apiClient.post(`${base}/publications/${id}/improve`, payload),
     )
     if (result) {
-      postStore.updatePost(result.publication)
+      // Backend returns the updated publication under both 'publication' and 'post'.
+      // Prefer 'post' (newer) then fall back to 'publication'.
+      const updated: Publication | undefined = result.post ?? result.publication
+      if (updated) {
+        // Explicitly sync computed accessor fields → raw DB field names so the
+        // template (which reads post.body / post.media_urls) always updates.
+        if (updated.content && !updated.body) {
+          updated.body = updated.content
+        }
+        if (updated.image_url && (!updated.media_urls || updated.media_urls.length === 0)) {
+          updated.media_urls = [updated.image_url]
+        }
+        postStore.updatePost(updated)
+      }
     }
     return result ?? null
   }
