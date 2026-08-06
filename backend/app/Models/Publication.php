@@ -19,6 +19,7 @@ class Publication extends Model
         'media_urls',
         'platform',
         'status',
+        'scheduled_at',
         'published_at',
         'platform_post_id',
         'ai_generated',

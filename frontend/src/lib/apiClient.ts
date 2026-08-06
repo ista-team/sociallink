@@ -1,107 +1,114 @@
 /**
  * Secure Axios client for the SocialLink Laravel API.
  *
- * Rules enforced here:
- * - Base URL is read from VITE_API_URL — the frontend has zero knowledge of
- *   n8n or any other internal service URL.
- * - The Sanctum Bearer token is injected from localStorage on every request
- *   via a request interceptor.
- * - 401 responses auto-clear the token and redirect to /login so stale
- *   sessions are never silently retried.
- * - 422 (Laravel validation) errors are passed through as-is so the calling
- *   composable can surface field-level errors.
+ * Rules:
+ * - Uses one Axios instance for normal and AI requests.
+ * - Reads the Laravel API URL from VITE_API_URL.
+ * - Adds the Sanctum Bearer token automatically.
+ * - Redirects to login on 401.
+ * - Keeps Laravel 422 validation errors available to the caller.
  */
 
 import axios from 'axios'
-import type { AxiosInstance, InternalAxiosRequestConfig, AxiosResponse, AxiosError } from 'axios'
+import type {
+  AxiosError,
+  AxiosInstance,
+  AxiosResponse,
+  InternalAxiosRequestConfig,
+} from 'axios'
+
 import router from '@/router'
 
-// ─── Validate that the environment variable exists ────────────────────────────
+// ─── API URL ──────────────────────────────────────────────────────────────────
+
 const API_URL = import.meta.env.VITE_API_URL as string
 
 if (!API_URL) {
   throw new Error(
-    '[sociallink] VITE_API_URL is not defined in your .env.local file.\n' +
-    'Copy .env.example to .env.local and set the value.',
+    '[SocialLink] VITE_API_URL is not defined.\n' +
+      'Add it to frontend/.env.local, for example:\n' +
+      'VITE_API_URL=http://localhost:8000/api',
   )
 }
 
-// ─── Create the Axios instance ────────────────────────────────────────────────
-const apiClient: AxiosInstance = axios.create({
-  baseURL: API_URL,
-  headers: {
-    'Content-Type': 'application/json',
-    Accept: 'application/json',
-  },
-  // 30-second default timeout — sufficient for most API calls
-  timeout: 30_000,
-})
+// ─── Shared interceptors ──────────────────────────────────────────────────────
 
-/**
- * Fully-configured Axios client for long-running AI generation requests.
- * Uses a 2-minute timeout since n8n AI inference can take 15–60+ seconds.
- * Includes the same auth and error interceptors as the default apiClient.
- */
-export function getAiClient(): AxiosInstance {
-  const client = axios.create({
-    baseURL: API_URL,
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    },
-    timeout: 120_000,
-  })
-  client.interceptors.request.use(
-    (config: InternalAxiosRequestConfig) => {
-      const token = localStorage.getItem('auth_token')
-      if (token) {
-        config.headers.Authorization = `Bearer ${token}`
-      }
-      return config
-    },
-    (error: AxiosError) => Promise.reject(error),
-  )
-  client.interceptors.response.use(
-    (response: AxiosResponse) => response,
-    async (error: AxiosError) => {
-      if (error.response?.status === 401) {
-        localStorage.removeItem('auth_token')
-        await router.push({ name: 'login' })
-      }
-      return Promise.reject(error)
-    },
-  )
-  return client
+function attachAuthToken(
+  config: InternalAxiosRequestConfig,
+): InternalAxiosRequestConfig {
+  const token = localStorage.getItem('auth_token')
+
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`
+  }
+
+  return config
 }
 
-// ─── Request interceptor — attach Bearer token ────────────────────────────────
-apiClient.interceptors.request.use(
-  (config: InternalAxiosRequestConfig) => {
-    const token = localStorage.getItem('auth_token')
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`
-    }
-    return config
-  },
-  (error: AxiosError) => Promise.reject(error),
-)
+function handleRequestError(error: AxiosError) {
+  return Promise.reject(error)
+}
 
-// ─── Response interceptor — handle global errors ─────────────────────────────
-apiClient.interceptors.response.use(
-  (response: AxiosResponse) => response,
-  async (error: AxiosError) => {
-    const status = error.response?.status
+async function handleResponseError(error: AxiosError) {
+  const status = error.response?.status
 
-    if (status === 401) {
-      // Token expired or invalid — clear state and force re-login
-      localStorage.removeItem('auth_token')
-      // Use Vue Router to navigate without a full page reload
+  if (status === 401) {
+    localStorage.removeItem('auth_token')
+
+    if (router.currentRoute.value.name !== 'login') {
       await router.push({ name: 'login' })
     }
+  }
 
-    // For all other errors (400, 422, 500…) — let the composable handle them
-    return Promise.reject(error)
+  return Promise.reject(error)
+}
+
+// ─── Main Axios client ────────────────────────────────────────────────────────
+
+const apiClient: AxiosInstance = axios.create({
+  baseURL: API_URL,
+
+  headers: {
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
   },
+
+  timeout: 120_000,
+
+  /*
+   * Keep this false when authentication uses a Bearer token.
+   * It avoids unnecessary cookie-based CORS requirements.
+   */
+  withCredentials: false,
+})
+
+// ─── Request interceptor ──────────────────────────────────────────────────────
+
+apiClient.interceptors.request.use(
+  attachAuthToken,
+  handleRequestError,
 )
+
+// ─── Response interceptor ─────────────────────────────────────────────────────
+
+apiClient.interceptors.response.use(
+  (response: AxiosResponse) => response,
+  handleResponseError,
+)
+
+// ─── AI client ────────────────────────────────────────────────────────────────
+
+/**
+ * AI requests use the same configured client.
+ *
+ * This prevents:
+ * - different base URLs;
+ * - missing auth headers;
+ * - inconsistent CORS behavior;
+ * - duplicate interceptors.
+ */
+export function getAiClient(): AxiosInstance {
+  return apiClient
+}
 
 export default apiClient

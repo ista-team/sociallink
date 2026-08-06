@@ -3,35 +3,48 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Jobs\PublishPostToN8nJob;
 use App\Models\Publication;
+use App\Models\SocialAccount;
 use App\Models\Workspace;
 use App\Services\N8nService;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class PublicationController extends Controller
 {
     /**
-     * Lister les publications d'un workspace.
+     * Lister les publications d’un workspace.
      */
-    public function index(Request $request, string $workspaceId)
-    {
-        $workspace = Workspace::where('user_id', $request->user()->id)
+    public function index(
+        Request $request,
+        string $workspaceId
+    ): JsonResponse {
+        $workspace = Workspace::query()
+            ->where('user_id', $request->user()->id)
             ->findOrFail($workspaceId);
 
         $publications = $workspace->publications()
-            ->with(['socialAccount', 'contentStrategy', 'scheduledPost'])
-            ->orderBy('created_at', 'desc')
+            ->with([
+                'socialAccount',
+                'contentStrategy',
+                'scheduledPost',
+            ])
+            ->orderByDesc('created_at')
             ->paginate(20);
 
         return response()->json($publications);
     }
 
     /**
-     * Créer une publication.
+     * Créer une publication en brouillon.
      */
-    public function store(Request $request, string $workspaceId)
-    {
-        $workspace = Workspace::where('user_id', $request->user()->id)
+    public function store(
+        Request $request,
+        string $workspaceId
+    ): JsonResponse {
+        $workspace = Workspace::query()
+            ->where('user_id', $request->user()->id)
             ->findOrFail($workspaceId);
 
         $validated = $request->validate([
@@ -55,429 +68,581 @@ class PublicationController extends Controller
             'metadata'            => ['nullable', 'array'],
         ]);
 
-        $publication = $workspace->publications()->create($validated);
+        /*
+         * Le statut reste obligatoirement draft à la création.
+         */
+        $validated['status'] = 'draft';
+
+        if (
+            isset($validated['social_account_id'])
+            && $validated['social_account_id']
+        ) {
+            $this->validateSocialAccountOwnership(
+                $request,
+                $workspace,
+                (int) $validated['social_account_id']
+            );
+        }
+
+        $publication = $workspace
+            ->publications()
+            ->create($validated);
 
         return response()->json([
-            'message'     => 'Publication créée avec succès',
-            'publication' => $publication->load(['socialAccount', 'contentStrategy']),
+            'message' =>
+                'Publication créée avec succès.',
+
+            'publication' => $publication->load([
+                'socialAccount',
+                'contentStrategy',
+                'scheduledPost',
+            ]),
         ], 201);
     }
 
     /**
      * Afficher une publication.
      */
-    public function show(Request $request, string $workspaceId, string $id)
-    {
-        $workspace = Workspace::where('user_id', $request->user()->id)
+    public function show(
+        Request $request,
+        string $workspaceId,
+        string $id
+    ): JsonResponse {
+        $workspace = Workspace::query()
+            ->where('user_id', $request->user()->id)
             ->findOrFail($workspaceId);
 
         $publication = $workspace->publications()
-            ->with(['socialAccount', 'contentStrategy', 'scheduledPost'])
+            ->with([
+                'socialAccount',
+                'contentStrategy',
+                'scheduledPost',
+            ])
             ->findOrFail($id);
 
         return response()->json($publication);
     }
 
     /**
-     * Mettre à jour une publication.
+     * Modifier une publication.
      */
-    public function update(Request $request, string $workspaceId, string $id)
-    {
-        $workspace = Workspace::where('user_id', $request->user()->id)
+    public function update(
+        Request $request,
+        string $workspaceId,
+        string $id
+    ): JsonResponse {
+        $workspace = Workspace::query()
+            ->where('user_id', $request->user()->id)
             ->findOrFail($workspaceId);
 
-        $publication = $workspace->publications()->findOrFail($id);
+        $publication = $workspace
+            ->publications()
+            ->findOrFail($id);
+
+        /*
+         * Un post déjà en publication ou publié ne doit pas
+         * être modifié librement depuis le frontend.
+         */
+        if (
+            in_array(
+                $publication->status,
+                ['publishing', 'published'],
+                true
+            )
+        ) {
+            return response()->json([
+                'message' =>
+                    'Cette publication ne peut plus être modifiée dans son état actuel.',
+            ], 422);
+        }
 
         $validated = $request->validate([
-            'social_account_id'   => ['nullable', 'integer', 'exists:social_accounts,id'],
-            'content_strategy_id' => ['nullable', 'integer', 'exists:content_strategies,id'],
-            'title'               => ['nullable', 'string', 'max:255'],
-            'body'                => ['required', 'string'],
-            'media_urls'          => ['nullable', 'array'],
-            'media_urls.*'        => ['url'],
-            'platform'            => ['nullable', 'string'],
-            'status'              => ['nullable', 'string', 'in:draft,scheduled,published,failed'],
-            'metadata'            => ['nullable', 'array'],
+            'social_account_id' => [
+                'nullable',
+                'integer',
+                'exists:social_accounts,id',
+            ],
+
+            'content_strategy_id' => [
+                'nullable',
+                'integer',
+                'exists:content_strategies,id',
+            ],
+
+            'title' => [
+                'nullable',
+                'string',
+                'max:255',
+            ],
+
+            'body' => [
+                'sometimes',
+                'required',
+                'string',
+            ],
+
+            'media_urls' => [
+                'nullable',
+                'array',
+            ],
+
+            'media_urls.*' => [
+                'required',
+                'string',
+                'url',
+            ],
+
+            'platform' => [
+                'nullable',
+                'string',
+            ],
+
+            /*
+             * Le frontend ne gère pas directement les transitions
+             * vers publishing, published ou failed.
+             */
+            'status' => [
+                'nullable',
+                'string',
+                'in:draft',
+            ],
+
+            'metadata' => [
+                'nullable',
+                'array',
+            ],
         ]);
+
+        if (
+            isset($validated['social_account_id'])
+            && $validated['social_account_id']
+        ) {
+            $this->validateSocialAccountOwnership(
+                $request,
+                $workspace,
+                (int) $validated['social_account_id']
+            );
+        }
 
         $publication->update($validated);
 
         return response()->json([
-            'message'     => 'Publication mise à jour avec succès',
-            'publication' => $publication->load(['socialAccount', 'contentStrategy']),
+            'message' =>
+                'Publication mise à jour avec succès.',
+
+            'publication' => $publication->fresh([
+                'socialAccount',
+                'contentStrategy',
+                'scheduledPost',
+            ]),
         ]);
     }
 
     /**
      * Supprimer une publication.
      */
-    public function destroy(Request $request, string $workspaceId, string $id)
-    {
-        $workspace = Workspace::where('user_id', $request->user()->id)
+    public function destroy(
+        Request $request,
+        string $workspaceId,
+        string $id
+    ): JsonResponse {
+        $workspace = Workspace::query()
+            ->where('user_id', $request->user()->id)
             ->findOrFail($workspaceId);
 
-        $publication = $workspace->publications()->findOrFail($id);
-        $publication->delete();
-
-        return response()->json(['message' => 'Publication supprimée avec succès']);
-    }
-
-    /**
-     * Publier automatiquement un post via n8n.
-     */
-    public function publish(Request $request, string $workspaceId, string $id, N8nService $n8nService)
-    {
-        $workspace = Workspace::where('user_id', $request->user()->id)
-            ->with('brandProfile')
-            ->findOrFail($workspaceId);
-
-        $publication = $workspace->publications()
-            ->with('socialAccount')
+        $publication = $workspace
+            ->publications()
             ->findOrFail($id);
 
-        if ($publication->status === 'published') {
-            return response()->json(['message' => 'Ce post est déjà publié.'], 422);
+        if ($publication->status === 'publishing') {
+            return response()->json([
+                'message' =>
+                    'Une publication en cours ne peut pas être supprimée.',
+            ], 422);
         }
 
-        $payload = [
-            'workspace_id'  => $workspace->id,
-            'post_id'       => $publication->id,
-            'platform'      => $publication->platform,
-            'title'         => $publication->title,
-            'caption'       => $publication->body,
-            'image_url'     => $publication->media_urls[0] ?? null,
-            'brand_name'    => $workspace->brandProfile?->brand_name,
-        ];
+        $publication->delete();
 
-        // If a social account is linked, include the access token
-        if ($publication->socialAccount) {
-            $payload['access_token'] = $publication->socialAccount->access_token;
-            $payload['account_id']   = $publication->socialAccount->account_id;
-        }
-
-        try {
-            $result = $n8nService->publishPost($payload);
-
-            $publication->update([
-                'status'       => 'published',
-                'published_at' => now(),
-                'platform_post_id' => $result['post_id'] ?? $result['platform_post_id'] ?? null,
-                'metadata'     => array_merge($publication->metadata ?? [], [
-                    'publish_result' => $result,
-                ]),
-            ]);
-
-            return response()->json([
-                'message'     => 'Publication publiée avec succès !',
-                'publication' => $publication->fresh()->load(['socialAccount', 'contentStrategy']),
-            ]);
-        } catch (\Illuminate\Http\Client\ConnectionException $e) {
-            report($e);
-            return response()->json([
-                'message' => 'Impossible de contacter le service de publication.',
-                'details' => app()->isLocal() ? $e->getMessage() : null,
-            ], 503);
-        } catch (\Throwable $e) {
-            report($e);
-
-            $publication->update(['status' => 'failed']);
-
-            return response()->json([
-                'message' => 'La publication a échoué.',
-                'details' => app()->isLocal() ? $e->getMessage() : null,
-            ], 502);
-        }
+        return response()->json([
+            'message' =>
+                'Publication supprimée avec succès.',
+        ]);
     }
 
     /**
-     * Améliorer un post existant via n8n.
+     * Publier immédiatement ou réessayer une publication échouée.
      */
-    /**
-     * Améliorer un post existant via n8n.
-     */
-    public function improve(Request $request, string $workspaceId, string $id, N8nService $n8nService)
-    {
-        $workspace = Workspace::where('user_id', $request->user()->id)
-            ->with('brandProfile')
-            ->findOrFail($workspaceId);
+    public function publishNow(
+        Request $request,
+        string $workspaceId,
+        string $publicationId
+    ): JsonResponse {
+        $workspace = Workspace::query()
+            ->whereKey($workspaceId)
+            ->where('user_id', $request->user()->id)
+            ->firstOrFail();
 
-        $publication = $workspace->publications()->findOrFail($id);
+        $publication = $workspace->publications()->findOrFail($publicationId);
 
-        return $this->processImprove($request, $workspace, $publication, $n8nService);
+        $validated = $request->validate([
+            'social_account_id' => [
+                'required',
+                'integer',
+                'exists:social_accounts,id',
+            ],
+        ]);
+
+        $socialAccount = $this->validateSocialAccountOwnership(
+            $request,
+            $workspace,
+            (int) $validated['social_account_id']
+        );
+
+        $provider = strtolower(trim((string) $socialAccount->provider));
+
+        if (!in_array($provider, ['instagram', 'facebook'], true)) {
+            return response()->json([
+                'message' => 'La plateforme sélectionnée n’est pas prise en charge.',
+            ], 422);
+        }
+
+        $accessToken = preg_replace(
+            '/\\s+/',
+            '',
+            trim((string) $socialAccount->access_token)
+        );
+
+        if ($accessToken === '') {
+            return response()->json([
+                'message' => 'Le compte social ne possède pas de token valide.',
+            ], 422);
+        }
+
+        if (
+            $socialAccount->token_expires_at
+            && $socialAccount->token_expires_at->isPast()
+        ) {
+            return response()->json([
+                'message' => 'Le token du compte social a expiré. Reconnectez le compte.',
+            ], 422);
+        }
+
+        if (!in_array($publication->status, ['draft', 'failed'], true)) {
+            $message = match ($publication->status) {
+                'published' => 'Cette publication est déjà publiée.',
+                'publishing' => 'Cette publication est déjà en cours de publication.',
+                'scheduled' => 'Cette publication est programmée. Annulez d’abord sa programmation.',
+                default => 'Cette publication ne peut pas être publiée dans son état actuel.',
+            };
+
+            return response()->json([
+                'message' => $message,
+            ], 422);
+        }
+
+        if (!is_string($publication->body) || trim($publication->body) === '') {
+            return response()->json([
+                'message' => 'Le contenu de la publication est obligatoire.',
+            ], 422);
+        }
+
+        $mediaUrls = is_array($publication->media_urls)
+            ? array_values(array_filter(
+                $publication->media_urls,
+                static fn ($url): bool =>
+                    is_string($url)
+                    && filter_var($url, FILTER_VALIDATE_URL) !== false
+                    && (
+                        str_starts_with($url, 'https://')
+                        || str_starts_with($url, 'http://')
+                    )
+            ))
+            : [];
+
+        if (count($mediaUrls) === 0) {
+            return response()->json([
+                'message' => 'Une image publique valide est obligatoire pour publier.',
+            ], 422);
+        }
+
+        $wasFailed = $publication->status === 'failed';
+        $metadata = is_array($publication->metadata)
+            ? $publication->metadata
+            : [];
+        $retryCount = (int) ($metadata['retry_count'] ?? 0);
+
+        $publication->update([
+            'social_account_id' => $socialAccount->id,
+            'platform' => $provider,
+            'status' => 'publishing',
+            'metadata' => array_merge($metadata, [
+                'retry_count' => $wasFailed
+                    ? $retryCount + 1
+                    : $retryCount,
+                'last_publish_attempt_at' => now()->toISOString(),
+                'last_social_account_id' => $socialAccount->id,
+                'publish_error' => null,
+            ]),
+        ]);
+
+        PublishPostToN8nJob::dispatch(
+            $publication->id,
+            $socialAccount->id
+        );
+
+        return response()->json([
+            'message' => $wasFailed
+                ? 'Nouvelle tentative de publication lancée.'
+                : 'Publication envoyée pour publication.',
+            'publication' => $publication->fresh([
+                'socialAccount',
+                'contentStrategy',
+                'scheduledPost',
+            ]),
+        ], 202);
     }
 
     /**
-     * Améliorer un post via n8n sans workspaceId dans l'URL (POST /api/posts/{id}/improve).
+     * Améliorer un post via n8n sans workspaceId dans l’URL.
      */
-    public function improveDirect(Request $request, string $id, N8nService $n8nService)
-    {
-        $publication = Publication::whereHas('workspace', function ($query) use ($request) {
-            $query->where('user_id', $request->user()->id);
-        })->with('workspace.brandProfile')->findOrFail($id);
+    public function improveDirect(
+        Request $request,
+        string $id,
+        N8nService $n8nService
+    ): JsonResponse {
+        $publication = Publication::query()
+            ->whereHas('workspace', function ($query) use ($request) {
+                $query->where('user_id', $request->user()->id);
+            })
+            ->with('workspace.brandProfile')
+            ->findOrFail($id);
 
-        return $this->processImprove($request, $publication->workspace, $publication, $n8nService);
+        return $this->processImprove(
+            $request,
+            $publication->workspace,
+            $publication,
+            $n8nService
+        );
     }
 
     /**
-     * Traiter la requête d'amélioration de post n8n.
+     * Traiter la requête d’amélioration de post via n8n.
      */
-    protected function processImprove(Request $request, Workspace $workspace, Publication $publication, N8nService $n8nService)
-    {
-        // Normalize target to lowercase before validation so "Caption" → "caption" etc.
+    protected function processImprove(
+        Request $request,
+        Workspace $workspace,
+        Publication $publication,
+        N8nService $n8nService
+    ): JsonResponse {
         $request->merge([
-            'target' => strtolower(trim((string) $request->input('target', ''))),
+            'target' => strtolower(trim((string) $request->input('target', 'caption'))),
         ]);
 
         $validated = $request->validate([
-            'target'             => ['required', 'string', 'in:caption,image,both'],
-            'custom_instruction' => ['nullable', 'string', 'max:500'],
+            'target' => ['required', 'string', 'in:caption,image,both'],
+            'custom_instruction' => ['nullable', 'string'],
         ]);
 
-        // Ensure target is always one of the three exact values the n8n Switch node expects.
-        $target = match ($validated['target']) {
-            'caption' => 'caption',
-            'image'   => 'image',
-            'both'    => 'both',
-            default   => 'caption',
-        };
+        $target = $validated['target'];
 
         $payload = [
-            // ── n8n Switch node key — MUST be exactly one of: caption | image | both ──
-            'target'             => $target,
+            'target' => $target,
             'custom_instruction' => $validated['custom_instruction'] ?? '',
-            'current_title'      => $publication->title ?? '',
-            'current_content'    => $publication->body ?? '',
-            'current_caption'    => $publication->body ?? '',
-            'current_image_url'  => $publication->media_urls[0] ?? null,
-            'brand_context'      => [
+            'current_title' => $publication->title ?? '',
+            'current_content' => $publication->body ?? '',
+            'current_caption' => $publication->body ?? '',
+            'current_image_url' => $publication->media_urls[0] ?? null,
+            'brand_context' => [
                 'brand_name' => $workspace->brandProfile?->brand_name ?? '',
                 'brand_tone' => $workspace->brandProfile?->brand_tone ?? '',
-                'language'   => $workspace->brandProfile?->language ?? 'fr',
+                'language' => $workspace->brandProfile?->language ?? 'fr',
             ],
-            'workspace_id'       => $workspace->id,
-            'post_id'            => $publication->id,
-            'platform'           => $publication->platform,
-            'brand_profile'      => [
-                'brand_name'      => $workspace->brandProfile?->brand_name ?? '',
-                'industry'        => $workspace->brandProfile?->industry ?? '',
-                'brand_tone'      => $workspace->brandProfile?->brand_tone ?? '',
+            'workspace_id' => $workspace->id,
+            'post_id' => $publication->id,
+            'platform' => $publication->platform,
+            'brand_profile' => [
+                'brand_name' => $workspace->brandProfile?->brand_name ?? '',
+                'industry' => $workspace->brandProfile?->industry ?? '',
+                'brand_tone' => $workspace->brandProfile?->brand_tone ?? '',
                 'target_audience' => $workspace->brandProfile?->target_audience ?? '',
-                'language'        => $workspace->brandProfile?->language ?? 'fr',
+                'language' => $workspace->brandProfile?->language ?? 'fr',
             ],
         ];
-
-        \Illuminate\Support\Facades\Log::info('PublicationController::processImprove: Dispatching to n8n', [
-            'webhook_url' => config('services.n8n.improve_url'),
-            'post_id'     => $publication->id,
-            'target'      => $payload['target'],
-            'payload_keys'=> array_keys($payload),
-        ]);
 
         try {
             $result = $n8nService->improvePost($payload);
 
-            \Illuminate\Support\Facades\Log::info('PublicationController::processImprove: n8n result received', [
-                'post_id'     => $publication->id,
-                'target'      => $target,
-                'result_keys' => is_array($result) ? array_keys($result) : gettype($result),
-                'result_empty'=> empty($result),
-            ]);
-
-            // n8n returned empty body — workflow ran successfully but sent no improved data.
-            // Return the existing publication as-is (success without mutation).
             if (empty($result)) {
-                $freshPublication = $publication->fresh()->load(['socialAccount', 'contentStrategy']);
+                $freshPublication = $publication->fresh()->load([
+                    'socialAccount',
+                    'contentStrategy',
+                ]);
+
                 return response()->json([
-                    'success'      => true,
-                    'message'      => 'Post amélioré avec succès !',
-                    'publication'  => $freshPublication,
-                    'post'         => $freshPublication,
+                    'success' => true,
+                    'message' => 'Post amélioré avec succès !',
+                    'publication' => $freshPublication,
+                    'post' => $freshPublication,
                     'improvements' => [
-                        'title'     => $freshPublication->title,
-                        'content'   => $freshPublication->body,
+                        'title' => $freshPublication->title,
+                        'content' => $freshPublication->body,
                         'image_url' => $freshPublication->media_urls[0] ?? null,
                     ],
-                ], 200);
+                ]);
             }
 
-            if (isset($result['success']) && $result['success'] === false) {
+            if (($result['success'] ?? true) === false) {
                 return response()->json([
                     'success' => false,
-                    'message' => $result['message'] ?? 'L\'amélioration a échoué.',
+                    'message' => $result['message'] ?? 'L’amélioration a échoué.',
                 ], 422);
             }
 
-            // ── Extract improved post data ───────────────────────────────────────
-            // n8n may return improved data in multiple shapes. Priority order:
-            //   1. posts[0]          — { posts: [{ title, content, image_url }] }
-            //   2. result[0]         — [ { title, content, image_url } ]
-            //   3. result['data']    — { data: { content, caption, image_url } }
-            //   4. root-level result — { improved_content, content, title, image_url, ... }
             $improvedPostData = null;
-            if (isset($result['posts']) && is_array($result['posts']) && !empty($result['posts'])) {
+
+            if (!empty($result['posts'][0]) && is_array($result['posts'][0])) {
                 $improvedPostData = $result['posts'][0];
-            } elseif (isset($result[0]) && is_array($result[0])) {
+            } elseif (!empty($result[0]) && is_array($result[0])) {
                 $improvedPostData = $result[0];
-            } elseif (isset($result['data']) && is_array($result['data']) && !empty($result['data'])) {
-                // Merge root-level keys so title/image_url from root are also available
+            } elseif (!empty($result['data']) && is_array($result['data'])) {
                 $improvedPostData = array_merge($result, $result['data']);
-            } elseif (is_array($result) && !empty($result)) {
+            } elseif (is_array($result)) {
                 $improvedPostData = $result;
             }
 
-            \Illuminate\Support\Facades\Log::info('PublicationController::processImprove: extracted improved data', [
-                'post_id'           => $publication->id,
-                'target'            => $target,
-                'improvedPostData'  => $improvedPostData ? array_map(
-                    fn($v) => is_string($v) ? mb_substr($v, 0, 120) : $v,
-                    $improvedPostData
-                ) : null,
-            ]);
-
-            // Helper: reject n8n placeholder values ("...", empty strings)
-            $isRealValue = fn(?string $v): bool =>
-                $v !== null && trim($v) !== '' && trim($v) !== '...';
+            $isRealValue = static fn ($value): bool =>
+                is_string($value)
+                && trim($value) !== ''
+                && trim($value) !== '...';
 
             $updates = [];
 
-            if ($improvedPostData) {
-                // ── Title ──────────────────────────────────────────────────────────
+            if (is_array($improvedPostData)) {
                 $newTitle = $improvedPostData['title'] ?? null;
-                if (is_string($newTitle) && $isRealValue($newTitle)) {
+
+                if ($isRealValue($newTitle)) {
                     $updates['title'] = trim($newTitle);
                 }
 
-                // ── Caption / Content — full fallback chain ────────────────────────
-                // n8n may use: improved_content, content, caption, text, body.
-                // Also check nested $result['data'] paths explicitly.
-                $newContent = null;
                 $contentSources = [
                     $improvedPostData['improved_content'] ?? null,
-                    $improvedPostData['content']          ?? null,
-                    $improvedPostData['caption']          ?? null,
-                    $result['data']['content']            ?? null,
-                    $result['data']['caption']            ?? null,
-                    $result['posts'][0]['content']        ?? null,
-                    $improvedPostData['text']             ?? null,
-                    $improvedPostData['body']             ?? null,
+                    $improvedPostData['content'] ?? null,
+                    $improvedPostData['caption'] ?? null,
+                    $result['data']['content'] ?? null,
+                    $result['data']['caption'] ?? null,
+                    $result['posts'][0]['content'] ?? null,
+                    $improvedPostData['text'] ?? null,
+                    $improvedPostData['body'] ?? null,
                 ];
-                foreach ($contentSources as $src) {
-                    if (is_string($src) && $isRealValue($src)) {
-                        $newContent = $src;
+
+                foreach ($contentSources as $source) {
+                    if ($isRealValue($source)) {
+                        if (in_array($target, ['caption', 'both'], true)) {
+                            $updates['body'] = stripcslashes($source);
+                        }
                         break;
                     }
                 }
 
-                if ($newContent !== null && in_array($target, ['caption', 'both'])) {
-                    // Convert literal \n escape sequences to real newline characters
-                    $updates['body'] = stripcslashes($newContent);
-                }
-
-                // ── Image URL / Base64 ────────────────────────────────────────────
-                // n8n image workflows may return either:
-                //   a) A standard HTTPS URL:        "https://..."
-                //   b) A Base64 Data URI:            "data:image/png;base64,..."
-                // FILTER_VALIDATE_URL rejects (b), so we use a dedicated helper.
-                $isValidImageSource = fn(?string $v): bool =>
-                    is_string($v) &&
-                    $isRealValue($v) &&
-                    (
-                        filter_var($v, FILTER_VALIDATE_URL) !== false ||
-                        str_starts_with($v, 'data:image/')
+                $isValidImageSource = static fn ($value): bool =>
+                    is_string($value)
+                    && trim($value) !== ''
+                    && trim($value) !== '...'
+                    && (
+                        filter_var($value, FILTER_VALIDATE_URL) !== false
+                        || str_starts_with($value, 'data:image/')
                     );
 
-                $newImageUrl = null;
                 $imageSources = [
-                    $improvedPostData['image_url']    ?? null,
+                    $improvedPostData['image_url'] ?? null,
                     $improvedPostData['image_base64'] ?? null,
-                    $improvedPostData['media_url']    ?? null,
-                    $improvedPostData['imageUrl']     ?? null,
-                    $result['data']['image_url']      ?? null,
-                    $result['data']['image_base64']   ?? null,
-                    $result['posts'][0]['image_url']  ?? null,
+                    $improvedPostData['media_url'] ?? null,
+                    $improvedPostData['imageUrl'] ?? null,
+                    $result['data']['image_url'] ?? null,
+                    $result['data']['image_base64'] ?? null,
+                    $result['posts'][0]['image_url'] ?? null,
                 ];
-                foreach ($imageSources as $src) {
-                    if ($isValidImageSource($src)) {
-                        $newImageUrl = $src;
+
+                foreach ($imageSources as $source) {
+                    if ($isValidImageSource($source)) {
+                        if (in_array($target, ['image', 'both'], true)) {
+                            $updates['media_urls'] = [$source];
+                        }
                         break;
                     }
                 }
 
-                if ($newImageUrl !== null && in_array($target, ['image', 'both'])) {
-                    // Route through the setImageUrlAttribute mutator — handles JSON encoding.
-                    $updates['image_url'] = $newImageUrl;
-                    \Illuminate\Support\Facades\Log::info('PublicationController::processImprove: image accepted', [
-                        'post_id' => $publication->id,
-                        'type'    => str_starts_with($newImageUrl, 'data:') ? 'base64' : 'url',
-                        'preview' => mb_substr($newImageUrl, 0, 80),
-                    ]);
-                } elseif (
-                    isset($improvedPostData['media_urls']) &&
-                    is_array($improvedPostData['media_urls']) &&
-                    in_array($target, ['image', 'both'])
+                if (
+                    !isset($updates['media_urls'])
+                    && isset($improvedPostData['media_urls'])
+                    && is_array($improvedPostData['media_urls'])
+                    && in_array($target, ['image', 'both'], true)
                 ) {
-                    // Filter out placeholder "..." and invalid entries from the array
                     $validUrls = array_values(array_filter(
                         $improvedPostData['media_urls'],
-                        fn($u) => $isValidImageSource($u)
+                        $isValidImageSource
                     ));
-                    if (!empty($validUrls)) {
+
+                    if ($validUrls !== []) {
                         $updates['media_urls'] = $validUrls;
                     }
                 }
             }
 
-            \Illuminate\Support\Facades\Log::info('PublicationController::processImprove: applying DB updates', [
-                'post_id' => $publication->id,
-                'updates' => array_map(fn($v) => is_string($v) ? mb_substr($v, 0, 120) : $v, $updates),
-            ]);
-
-            if (!empty($updates)) {
+            if ($updates !== []) {
                 $publication->update($updates);
-                // Sync in-memory model state after mass-update
-                $publication->refresh();
             }
 
-            $freshPublication = $publication->load(['socialAccount', 'contentStrategy']);
+            $freshPublication = $publication->fresh()->load([
+                'socialAccount',
+                'contentStrategy',
+            ]);
 
             return response()->json([
-                'success'      => true,
-                'message'      => 'Post amélioré avec succès !',
-                'publication'  => $freshPublication,
-                'post'         => $freshPublication,
-                // 'content' uses the model accessor (getContentAttribute → body)
-                // 'image_url' uses the model accessor (getImageUrlAttribute → media_urls[0])
+                'success' => true,
+                'message' => 'Post amélioré avec succès !',
+                'publication' => $freshPublication,
+                'post' => $freshPublication,
                 'improvements' => [
-                    'title'     => $freshPublication->title,
-                    'content'   => $freshPublication->content,
-                    'image_url' => $freshPublication->image_url,
+                    'title' => $freshPublication->title,
+                    'content' => $freshPublication->body,
+                    'image_url' => $freshPublication->media_urls[0] ?? null,
                 ],
-            ], 200);
+            ]);
         } catch (\Illuminate\Http\Client\ConnectionException $e) {
             report($e);
-            \Illuminate\Support\Facades\Log::error('PublicationController::processImprove: n8n connection failed', [
-                'post_id' => $publication->id,
-                'target'  => $payload['target'] ?? null,
-                'message' => $e->getMessage(),
-            ]);
+
             return response()->json([
                 'success' => false,
-                'message' => 'Impossible de contacter le service d\'amélioration.',
+                'message' => 'Impossible de contacter le service d’amélioration.',
                 'details' => app()->isLocal() ? $e->getMessage() : null,
             ], 503);
         } catch (\Throwable $e) {
             report($e);
-            \Illuminate\Support\Facades\Log::error('PublicationController::processImprove: n8n improve failed', [
-                'post_id'        => $publication->id,
-                'target'         => $payload['target'] ?? null,
-                'exception_class'=> get_class($e),
-                'message'        => $e->getMessage(),
-            ]);
+
             return response()->json([
                 'success' => false,
-                'message' => 'L\'amélioration a échoué.',
-                'details' => app()->isLocal() ? '[' . get_class($e) . '] ' . $e->getMessage() : null,
+                'message' => 'L’amélioration a échoué.',
+                'details' => app()->isLocal()
+                    ? '[' . get_class($e) . '] ' . $e->getMessage()
+                    : null,
             ], 502);
         }
+    }
+
+    /**
+     * Vérifier que le compte social appartient au même utilisateur
+     * et au même workspace.
+     */
+    private function validateSocialAccountOwnership(
+        Request $request,
+        Workspace $workspace,
+        int $socialAccountId
+    ): SocialAccount {
+        return SocialAccount::query()
+            ->whereKey($socialAccountId)
+            ->where('workspace_id', $workspace->id)
+            ->where('user_id', $request->user()->id)
+            ->firstOrFail();
     }
 }

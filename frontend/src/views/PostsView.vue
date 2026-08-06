@@ -96,11 +96,32 @@
                   <button
                     v-if="post.status === 'draft'"
                     class="btn btn-accent btn-sm"
-                    :disabled="publishing"
-                    @click="handlePublish(post)"
+                    :disabled="publishing && publishingPost?.id === post.id"
+                    @click="openPublishModal(post)"
                     data-tooltip="Publish Now"
                   >
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 2L11 13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+                  </button>
+                  <button
+                    v-if="post.status === 'failed'"
+                    class="btn btn-primary btn-sm"
+                    :disabled="publishing && publishingPost?.id === post.id"
+                    @click="openRetryPublish(post)"
+                    data-tooltip="Retry Publication"
+                  >
+                    <svg
+                      width="13"
+                      height="13"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2"
+                    >
+                      <polyline points="23 4 23 10 17 10" />
+                      <polyline points="1 20 1 14 7 14" />
+                      <path d="M3.51 9a9 9 0 0114.85-3.36L23 10" />
+                      <path d="M20.49 15a9 9 0 01-14.85 3.36L1 14" />
+                    </svg>
                   </button>
                   <button
                     v-if="post.status === 'draft'"
@@ -200,6 +221,13 @@
                   @error="() => { console.error('[PostsView] Form preview image render error:', postForm.image_url.slice(0, 80)); postForm.image_url = '' }"
                 />
               </div>
+
+              <div
+                v-if="imageLoadError"
+                class="alert alert-error mt-8"
+              >
+                {{ imageLoadError }}
+              </div>
             </div>
 
             <div class="grid-2">
@@ -244,8 +272,32 @@
           </div>
 
           <div class="flex flex-col gap-16">
+
+          <div class="form-group">
+  <label class="form-label">Social account</label>
+
+  <select
+    v-model="scheduleForm.social_account_id"
+    class="form-select"
+    :disabled="loadingAccounts"
+  >
+    <option value="" disabled>
+      {{ loadingAccounts ? 'Loading accounts...' : 'Select an account' }}
+    </option>
+
+    <option
+      v-for="account in socialAccounts"
+      :key="account.id"
+      :value="String(account.id)"
+    >
+      {{ platformLabel(socialAccountProvider(account)) }} —
+      {{ socialAccountName(account) }}
+    </option>
+  </select>
+</div>
             <div class="form-group">
               <label class="form-label">Schedule date & time</label>
+             
               <input v-model="scheduleForm.scheduled_at" type="datetime-local" class="form-input" />
             </div>
           </div>
@@ -255,6 +307,118 @@
             <button class="btn btn-primary" :disabled="scheduling" @click="handleSchedule">
               <span v-if="scheduling" class="spinner" style="width:14px;height:14px;"></span>
               Schedule
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
+
+    <!-- ─── Publish now modal ───────────────────────────────────────────────── -->
+    <Teleport to="body">
+      <div
+        v-if="publishingPost"
+        class="modal-overlay"
+        @click.self="publishingPost = null"
+      >
+        <div class="modal animate-slide-up">
+          <div class="modal-header">
+            <div class="modal-title">
+              {{
+                publishingPost?.status === 'failed'
+                  ? 'Retry Publication'
+                  : 'Publish Post'
+              }}
+            </div>
+
+            <button
+              class="btn btn-ghost btn-icon"
+              @click="publishingPost = null"
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+              >
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          </div>
+
+          <div
+            class="post-card__body mb-16"
+            style="font-size:13.5px; padding:12px; background:var(--bg-input); border-radius:8px;"
+          >
+            {{ publishingPost.body }}
+          </div>
+
+          <div class="form-group">
+            <label class="form-label">
+              Choisir Instagram ou Facebook
+            </label>
+
+            <select
+              v-model="publishForm.social_account_id"
+              class="form-select"
+              :disabled="loadingAccounts || publishing"
+            >
+              <option value="" disabled>
+                {{
+                  loadingAccounts
+                    ? 'Loading accounts...'
+                    : 'Select an account'
+                }}
+              </option>
+
+              <option
+                v-for="account in publishableAccounts"
+                :key="account.id"
+                :value="String(account.id)"
+              >
+                {{ platformLabel(socialAccountProvider(account)) }} —
+                {{ socialAccountName(account) }}
+              </option>
+            </select>
+          </div>
+
+          <div
+            v-if="publishErrorMessage"
+            class="alert alert-error mt-12"
+          >
+            {{ publishErrorMessage }}
+          </div>
+
+          <div class="modal-footer">
+            <button
+              class="btn btn-secondary"
+              :disabled="publishing"
+              @click="publishingPost = null"
+            >
+              Cancel
+            </button>
+
+            <button
+              class="btn btn-primary"
+              :disabled="
+                publishing ||
+                loadingAccounts ||
+                !publishForm.social_account_id
+              "
+              @click="handlePublishNow"
+            >
+              <span
+                v-if="publishing"
+                class="spinner"
+                style="width:14px;height:14px;"
+              ></span>
+              {{
+                publishingPost?.status === 'failed'
+                  ? 'Retry now'
+                  : 'Publish now'
+              }}
             </button>
           </div>
         </div>
@@ -335,18 +499,33 @@ import { useWorkspaceStore } from '@/stores/workspaceStore'
 import { usePostStore } from '@/stores/postStore'
 import { usePosts } from '@/composables/usePosts'
 import type { Publication, Platform } from '@/types'
+import apiClient from '@/lib/apiClient'
 
-const route          = useRoute()
+const route = useRoute()
 const workspaceStore = useWorkspaceStore()
-const postStore      = usePostStore()
-const workspaceId    = computed(() => Number(route.params.workspaceId))
+const postStore = usePostStore()
+
+// L'URL est /workspaces/:workspaceId/posts.
+// On récupère uniquement la valeur du paramètre et on la transforme en nombre.
+const workspaceId = computed<number>(() => {
+  const routeParam = route.params.workspaceId
+  const rawWorkspaceId = Array.isArray(routeParam) ? routeParam[0] : routeParam
+  const id = Number(rawWorkspaceId)
+
+  if (!Number.isInteger(id) || id <= 0) {
+    console.error('[PostsView] workspaceId invalide :', routeParam)
+    return 0
+  }
+
+  return id
+})
 
 const {
   loading, error, fieldErrors,
   loadingAi, aiError,
-  publishing, improving, improveError, publishError,
+  improving, improveError,
   fetchPublications, createDraft, updatePost, deletePost,
-  publishPost, improvePost,
+  improvePost,
   schedulePost, generateWithAi,
 } = usePosts(workspaceId.value)
 
@@ -392,13 +571,27 @@ function platformLabel(p: Platform | string) { return platformLabels[p as Platfo
 const showModal   = ref(false)
 const editingPost = ref<Publication | null>(null)
 const saving      = ref(false)
-const postForm    = ref({ body: '', title: '', platform: '' as Platform | '', image_url: '' })
+const postForm = ref({
+  body: '',
+  title: '',
+  platform: '' as Platform | '',
+  image_url: '',
+})
+
+const imageLoadError = ref('')
 
 function openCreate() {
   editingPost.value = null
-  postForm.value    = { body: '', title: '', platform: '', image_url: '' }
-  aiPrompt.value    = ''
-  showModal.value   = true
+  postForm.value = {
+    body: '',
+    title: '',
+    platform: '',
+    image_url: '',
+  }
+
+  aiPrompt.value = ''
+  imageLoadError.value = ''
+  showModal.value = true
 }
 
 function openEdit(post: Publication) {
@@ -413,24 +606,94 @@ function openEdit(post: Publication) {
 }
 
 async function handleSave() {
-  saving.value = true
-  if (editingPost.value) {
-    await updatePost(editingPost.value.id, {
-      body: postForm.value.body,
-      title: postForm.value.title || undefined,
-      platform: postForm.value.platform || undefined,
-      media_urls: postForm.value.image_url ? [postForm.value.image_url] : undefined,
-    })
-  } else {
-    await createDraft({
-      body: postForm.value.body,
-      title: postForm.value.title || undefined,
-      platform: postForm.value.platform || undefined,
-      media_urls: postForm.value.image_url ? [postForm.value.image_url] : undefined,
-    })
+  if (!postForm.value.body.trim()) {
+    alert('Le contenu de la publication est obligatoire.')
+    return
   }
-  saving.value    = false
-  showModal.value = false
+
+  if (!workspaceId.value) {
+    alert('Workspace invalide.')
+    return
+  }
+
+  saving.value = true
+  imageLoadError.value = ''
+
+  try {
+    const imageSource = postForm.value.image_url.trim()
+
+    const isPublicImageUrl =
+      imageSource.startsWith('https://') ||
+      imageSource.startsWith('http://')
+
+    const isBase64Image =
+      imageSource.startsWith('data:image/')
+
+    const payload: {
+      body: string
+      title?: string
+      platform?: Platform
+      media_urls?: string[]
+    } = {
+      body: postForm.value.body.trim(),
+    }
+
+    if (postForm.value.title.trim()) {
+      payload.title = postForm.value.title.trim()
+    }
+
+    if (postForm.value.platform) {
+      payload.platform = postForm.value.platform
+    }
+
+    if (isPublicImageUrl) {
+      payload.media_urls = [imageSource]
+    }
+
+    if (isBase64Image) {
+      console.warn(
+        '[PostsView] Image Base64 détectée : le brouillon sera créé sans image.',
+      )
+    }
+
+    if (editingPost.value) {
+      const updated = await updatePost(
+        editingPost.value.id,
+        payload,
+      )
+
+      if (!updated) {
+        return
+      }
+    } else {
+      const created = await createDraft(payload)
+
+      if (!created) {
+        return
+      }
+    }
+
+    showModal.value = false
+
+    await fetchPublications()
+
+    if (isBase64Image) {
+      alert(
+        'Le brouillon a été créé sans image. L’image Base64 doit être envoyée vers un stockage public avant d’être enregistrée.',
+      )
+    }
+  } catch (err) {
+    console.error(
+      '[PostsView] Erreur pendant l’enregistrement du brouillon :',
+      err,
+    )
+
+    alert(
+      'Une erreur est survenue pendant la création du brouillon. Consulte la console du navigateur.',
+    )
+  } finally {
+    saving.value = false
+  }
 }
 
 async function handleDelete(id: number) {
@@ -442,6 +705,130 @@ async function handleDelete(id: number) {
 
 // ─── AI generation ────────────────────────────────────────────────────────────
 const aiPrompt = ref('')
+
+function normalizePublicImageUrl(value: unknown): string {
+  if (typeof value !== 'string') {
+    return ''
+  }
+
+  const imageUrl = value.trim()
+
+  if (
+    imageUrl.startsWith('https://') ||
+    imageUrl.startsWith('http://')
+  ) {
+    return imageUrl
+  }
+
+  return ''
+}
+
+function buildPollinationsImageUrl(prompt: unknown): string {
+  if (typeof prompt !== 'string' || !prompt.trim()) {
+    return ''
+  }
+
+  return `https://image.pollinations.ai/prompt/${encodeURIComponent(prompt.trim())}`
+}
+
+function extractPublicGeneratedImage(result: any): string {
+  const raw = result as Record<string, any>
+
+  const generated =
+    raw.generated && typeof raw.generated === 'object'
+      ? raw.generated
+      : {}
+
+  const data =
+    raw.data && typeof raw.data === 'object'
+      ? raw.data
+      : {}
+
+  const resultNode =
+    raw.result && typeof raw.result === 'object'
+      ? raw.result
+      : {}
+
+  const urlCandidates: unknown[] = [
+    generated.image_url,
+    generated.imageUrl,
+    generated.secure_url,
+    generated.url,
+    Array.isArray(generated.media_urls)
+      ? generated.media_urls[0]
+      : undefined,
+
+    data.image_url,
+    data.imageUrl,
+    data.secure_url,
+    data.url,
+    Array.isArray(data.media_urls)
+      ? data.media_urls[0]
+      : undefined,
+
+    resultNode.image_url,
+    resultNode.imageUrl,
+    resultNode.secure_url,
+    resultNode.url,
+    Array.isArray(resultNode.media_urls)
+      ? resultNode.media_urls[0]
+      : undefined,
+
+    raw.image_url,
+    raw.imageUrl,
+    raw.secure_url,
+    raw.url,
+    Array.isArray(raw.media_urls)
+      ? raw.media_urls[0]
+      : undefined,
+
+    raw.publication?.image_url,
+    raw.post?.image_url,
+  ]
+
+  for (const candidate of urlCandidates) {
+    const publicUrl = normalizePublicImageUrl(candidate)
+
+    if (publicUrl) {
+      return publicUrl
+    }
+  }
+
+  const promptCandidates: unknown[] = [
+    generated.image_prompt,
+    generated.imagePrompt,
+    data.image_prompt,
+    data.imagePrompt,
+    resultNode.image_prompt,
+    resultNode.imagePrompt,
+    raw.image_prompt,
+    raw.imagePrompt,
+    raw.publication?.image_prompt,
+    raw.post?.image_prompt,
+  ]
+
+  for (const prompt of promptCandidates) {
+    const pollinationsUrl = buildPollinationsImageUrl(prompt)
+
+    if (pollinationsUrl) {
+      return pollinationsUrl
+    }
+  }
+
+  return buildPollinationsImageUrl(aiPrompt.value)
+}
+
+function handleGeneratedImageError(event: Event) {
+  const image = event.target as HTMLImageElement
+
+  console.error(
+    '[SocialLink] Impossible de charger l’image :',
+    image.src,
+  )
+
+  imageLoadError.value =
+    'L’image n’a pas pu être chargée depuis son URL publique.'
+}
 
 async function generateAi() {
   if (!aiPrompt.value.trim()) return
@@ -486,65 +873,245 @@ async function generateAi() {
     postForm.value.title = title.trim()
   }
 
-  // ── Image — full fallback chain (HTTPS URL or Base64 data:image/) ────────
-  //   1. src.image_url    — primary key (URL or Base64)
-  //   2. src.image_base64 — explicit Base64 field
-  //   3. src.media_urls   — array format
-  //   4. publication / post accessor from saved draft
-  const dataNode = raw.data as Record<string, unknown> | undefined
-  const generatedNode = raw.generated as Record<string, unknown> | undefined
+  // ── Image publique uniquement ──────────────────────────────────────────
+  const publicImageUrl = extractPublicGeneratedImage(result)
 
-  const candidates: unknown[] = [
-    src.image_url,
-    src.image_base64,
-    raw.image_url,
-    raw.image_base64,
-    dataNode?.image_url,
-    dataNode?.image_base64,
-    generatedNode?.image_url,
-    Array.isArray(src.media_urls) ? (src.media_urls as unknown[])[0] : undefined,
-    Array.isArray(raw.media_urls) ? (raw.media_urls as unknown[])[0] : undefined,
-    Array.isArray(dataNode?.media_urls) ? (dataNode!.media_urls as unknown[])[0] : undefined,
-    (raw.publication as Record<string, unknown> | undefined)?.image_url,
-    (raw.post        as Record<string, unknown> | undefined)?.image_url,
-  ]
-  const newImage = candidates.find(
-    (v): v is string =>
-      typeof v === 'string' && v.trim() !== '' && v.trim() !== '...',
-  )
-  if (newImage) {
-    postForm.value.image_url = newImage
+  if (publicImageUrl) {
+    postForm.value.image_url = publicImageUrl
+    imageLoadError.value = ''
+
+    console.log(
+      '[PostsView] URL publique utilisée pour l’image :',
+      publicImageUrl,
+    )
+  } else {
+    postForm.value.image_url = ''
+    imageLoadError.value =
+      'Aucune URL publique d’image n’a été trouvée dans la réponse.'
   }
 }
 
 // ─── Schedule modal ───────────────────────────────────────────────────────────
 const schedulingPost = ref<Publication | null>(null)
-const scheduleForm   = ref({ scheduled_at: '' })
+const scheduleForm = ref({
+    scheduled_at: '',
+    social_account_id: ''
+})
 const scheduling     = ref(false)
+type SocialAccountOption = {
+  id: number
+  provider?: string
+  provider_name?: string
+  platform?: string
+  account_name?: string
+  username?: string
+  token_expires_at?: string | null
+}
 
-function openSchedule(post: Publication) {
+function socialAccountProvider(account: SocialAccountOption): string {
+  return account.provider ?? account.platform ?? ''
+}
+
+function socialAccountName(account: SocialAccountOption): string {
+  return (
+    account.provider_name ??
+    account.account_name ??
+    account.username ??
+    `Account ${account.id}`
+  )
+}
+
+const socialAccounts = ref<SocialAccountOption[]>([])
+const loadingAccounts = ref(false)
+
+async function fetchSocialAccounts() {
+  loadingAccounts.value = true
+
+  try {
+    const response = await apiClient.get(
+      `/workspaces/${workspaceId.value}/social-accounts`
+    )
+
+    socialAccounts.value =
+      response.data.data ??
+      response.data.social_accounts ??
+      response.data
+  } catch (error) {
+    console.error('Erreur chargement comptes sociaux :', error)
+    socialAccounts.value = []
+  } finally {
+    loadingAccounts.value = false
+  }
+}
+
+async function openSchedule(post: Publication) {
   schedulingPost.value = post
-  // Default to 1 hour from now
+
   const d = new Date(Date.now() + 3600_000)
-  scheduleForm.value.scheduled_at = d.toISOString().slice(0, 16)
+
+  scheduleForm.value = {
+    scheduled_at: d.toISOString().slice(0, 16),
+    social_account_id: '',
+  }
+
+  await fetchSocialAccounts()
+
+  if (socialAccounts.value.length === 1) {
+    scheduleForm.value.social_account_id =
+      String(socialAccounts.value[0].id)
+  }
 }
 
 async function handleSchedule() {
   if (!schedulingPost.value) return
+
+  if (!scheduleForm.value.social_account_id) {
+    alert('Choisis un compte Instagram ou Facebook.')
+    return
+  }
+
+  if (!scheduleForm.value.scheduled_at) {
+    alert('Choisis une date et une heure.')
+    return
+  }
+
   scheduling.value = true
-  await schedulePost({
-    publication_id:    schedulingPost.value.id,
-    social_account_id: 0, // user will pick from available accounts in a real flow
-    scheduled_at:      new Date(scheduleForm.value.scheduled_at).toISOString(),
-  })
-  scheduling.value     = false
-  schedulingPost.value = null
+
+  try {
+    const result = await schedulePost({
+      publication_id: schedulingPost.value.id,
+      social_account_id: Number(
+        scheduleForm.value.social_account_id
+      ),
+      scheduled_at: new Date(
+        scheduleForm.value.scheduled_at
+      ).toISOString(),
+    })
+
+    if (!result) {
+      alert('La programmation a échoué.')
+      return
+    }
+
+    schedulingPost.value = null
+    activeTab.value = 'scheduled'
+
+    await fetchPublications()
+  } finally {
+    scheduling.value = false
+  }
 }
 
-// ─── Publish actions ────────────────────────────────────────────────────────
-async function handlePublish(post: Publication) {
-  if (!confirm('Are you sure you want to publish this post immediately?')) return
-  await publishPost(post.id)
+// ─── Publish-now modal ───────────────────────────────────────────────────────
+const publishingPost = ref<Publication | null>(null)
+const publishing = ref(false)
+const publishErrorMessage = ref('')
+
+const publishForm = ref({
+  social_account_id: '',
+})
+
+const publishableAccounts = computed(() =>
+  socialAccounts.value.filter((account) =>
+    ['instagram', 'facebook'].includes(
+      socialAccountProvider(account).toLowerCase()
+    )
+  )
+)
+
+async function openPublishModal(post: Publication) {
+  publishingPost.value = post
+  publishErrorMessage.value = ''
+  publishForm.value.social_account_id = ''
+
+  await fetchSocialAccounts()
+
+  if (publishableAccounts.value.length === 0) {
+    publishErrorMessage.value =
+      'Connecte d’abord un compte Instagram ou Facebook.'
+    return
+  }
+
+  if (publishableAccounts.value.length === 1) {
+    publishForm.value.social_account_id = String(
+      publishableAccounts.value[0].id
+    )
+  }
+}
+
+
+async function openRetryPublish(post: Publication) {
+  publishingPost.value = post
+  publishErrorMessage.value = ''
+  publishForm.value.social_account_id = ''
+
+  await fetchSocialAccounts()
+
+  if (publishableAccounts.value.length === 0) {
+    publishErrorMessage.value =
+      'Connecte d’abord un compte Instagram ou Facebook.'
+    return
+  }
+
+  const matchingAccount = publishableAccounts.value.find(
+    (account) =>
+      socialAccountProvider(account).toLowerCase() ===
+      String(post.platform ?? '').toLowerCase(),
+  )
+
+  if (matchingAccount) {
+    publishForm.value.social_account_id =
+      String(matchingAccount.id)
+  } else if (publishableAccounts.value.length === 1) {
+    publishForm.value.social_account_id =
+      String(publishableAccounts.value[0].id)
+  }
+}
+
+async function handlePublishNow() {
+  if (!publishingPost.value) return
+
+  if (!publishForm.value.social_account_id) {
+    publishErrorMessage.value =
+      'Choisis le compte Instagram ou Facebook à utiliser.'
+    return
+  }
+
+  publishing.value = true
+  publishErrorMessage.value = ''
+
+  try {
+    const response = await apiClient.post(
+      `/workspaces/${workspaceId.value}` +
+        `/publications/${publishingPost.value.id}/publish`,
+      {
+        social_account_id: Number(
+          publishForm.value.social_account_id
+        ),
+      }
+    )
+
+    alert(
+      response.data?.message ??
+        'La publication a été envoyée.'
+    )
+
+    publishingPost.value = null
+    activeTab.value = 'all'
+
+    await fetchPublications()
+  } catch (error: any) {
+    console.error(
+      'Erreur de publication immédiate :',
+      error.response?.data ?? error
+    )
+
+    publishErrorMessage.value =
+      error.response?.data?.message ??
+      'La publication a échoué.'
+  } finally {
+    publishing.value = false
+  }
 }
 
 // ─── Improve modal ──────────────────────────────────────────────────────────
@@ -579,5 +1146,19 @@ function formatDate(iso: string) {
   return new Date(iso).toLocaleString(undefined, { day:'numeric', month:'short', year:'numeric', hour:'2-digit', minute:'2-digit' })
 }
 
-onMounted(() => fetchPublications())
+onMounted(async () => {
+  if (!workspaceId.value) {
+    console.error(
+      '[PostsView] Impossible de charger les publications : workspaceId invalide.',
+    )
+    return
+  }
+
+  console.log(
+    '[PostsView] workspaceId envoyé au backend :',
+    workspaceId.value,
+  )
+
+  await fetchPublications()
+})
 </script>

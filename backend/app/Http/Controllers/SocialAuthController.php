@@ -6,74 +6,78 @@ use App\Models\SocialAccount;
 use App\Models\Workspace;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Str;
-use Laravel\Socialite\Facades\Socialite;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
+use Laravel\Socialite\Facades\Socialite;
 
 class SocialAuthController extends Controller
 {
-    private function extractFrontendUrl(Request $request): string
+    /**
+     * URL du frontend utilisée après le callback OAuth.
+     */
+    private function getFrontendUrl(): string
     {
-        $rawUrl = $request->input('frontend_url')
-            ?? $request->header('Origin')
-            ?? $request->header('Referer')
-            ?? env('FRONTEND_URL', 'http://localhost:5173');
-
-        $parts = parse_url($rawUrl);
-        if (isset($parts['scheme']) && isset($parts['host'])) {
-            $port = isset($parts['port']) ? ':' . $parts['port'] : '';
-            return "{$parts['scheme']}://{$parts['host']}{$port}";
-        }
-
-        return rtrim(env('FRONTEND_URL', 'http://localhost:5173'), '/');
+        return rtrim(
+            (string) config(
+                'services.frontend.url',
+                'http://localhost:5173'
+            ),
+            '/'
+        );
     }
+
+    /*
+    |--------------------------------------------------------------------------
+    | Facebook OAuth
+    |--------------------------------------------------------------------------
+    */
 
     public function start(Request $request)
     {
-        $request->validate([
+        $validated = $request->validate([
             'workspace_id' => [
                 'required',
                 'integer',
                 'exists:workspaces,id',
             ],
-            'frontend_url' => ['nullable', 'string', 'url'],
         ]);
 
-        $workspace = Workspace::where('id', $request->workspace_id)
+        $workspace = Workspace::query()
+            ->whereKey($validated['workspace_id'])
             ->where('user_id', $request->user()->id)
             ->firstOrFail();
 
-        $oauthToken = $workspace->id . '_' . Str::random(56);
-        $frontendUrl = $this->extractFrontendUrl($request);
-        $bearerToken = $request->bearerToken();
+        $oauthToken = Str::random(64);
 
         Cache::put(
             'facebook_oauth_' . $oauthToken,
             [
                 'user_id' => $request->user()->id,
                 'workspace_id' => $workspace->id,
-                'frontend_url' => $frontendUrl,
-                'user_token' => $bearerToken,
+                'frontend_url' => $this->getFrontendUrl(),
             ],
             now()->addMinutes(30)
         );
 
         return response()->json([
             'url' => url(
-                '/auth/facebook?oauth_token=' . $oauthToken
+                '/auth/facebook?oauth_token='
+                . urlencode($oauthToken)
             ),
         ]);
     }
 
     public function redirect(Request $request): RedirectResponse
     {
-        $oauthToken = $request->query('oauth_token');
+        $oauthToken = (string) $request->query('oauth_token', '');
 
-        if (!$oauthToken) {
-            abort(400, 'Le token OAuth est obligatoire.');
+        if ($oauthToken === '') {
+            abort(
+                400,
+                'Le token OAuth Facebook est obligatoire.'
+            );
         }
 
         $oauthData = Cache::get(
@@ -81,206 +85,429 @@ class SocialAuthController extends Controller
         );
 
         if (!$oauthData) {
-            abort(401, 'Le token OAuth est invalide ou expiré.');
+            abort(
+                401,
+                'Le token OAuth Facebook est invalide ou expiré.'
+            );
         }
 
-        session([
-            'facebook_user_id' => $oauthData['user_id'],
-            'facebook_workspace_id' => $oauthData['workspace_id'],
-            'facebook_frontend_url' => $oauthData['frontend_url'] ?? null,
-            'facebook_user_token' => $oauthData['user_token'] ?? null,
-            'facebook_oauth_state' => $oauthToken,
-        ]);
-
+        /*
+         * Ne pas supprimer le cache ici.
+         * Facebook renverra $oauthToken dans le paramètre state,
+         * puis callback() utilisera ce state pour retrouver le workspace.
+         */
         return Socialite::driver('facebook')
-            ->setScopes([])
-            ->with(['state' => $oauthToken])
+            ->stateless()
+            ->setScopes([
+                'pages_show_list',
+                'pages_read_engagement',
+                'pages_manage_posts',
+            ])
+            ->with([
+                'state' => $oauthToken,
+                'auth_type' => 'rerequest',
+            ])
             ->redirect();
     }
 
     public function callback(Request $request): RedirectResponse
     {
-        $state = $request->query('state');
-        $stateWorkspaceId = null;
-        if ($state && str_contains($state, '_')) {
-            $parts = explode('_', $state);
-            if (is_numeric($parts[0])) {
-                $stateWorkspaceId = (int) $parts[0];
-            }
-        }
+        $state = (string) $request->query('state', '');
 
-        $oauthData = $state ? Cache::get('facebook_oauth_' . $state) : null;
+        $oauthData = $state !== ''
+            ? Cache::get('facebook_oauth_' . $state)
+            : null;
 
-        $workspaceId = session('facebook_workspace_id') ?? ($oauthData['workspace_id'] ?? $stateWorkspaceId);
-        $userId = session('facebook_user_id') ?? ($oauthData['user_id'] ?? null);
-        $userToken = session('facebook_user_token') ?? ($oauthData['user_token'] ?? null);
-        $frontendUrl = session('facebook_frontend_url') ?? ($oauthData['frontend_url'] ?? env('FRONTEND_URL', 'http://localhost:5173'));
-        $frontendUrl = rtrim($frontendUrl, '/');
+        $workspaceId = $oauthData['workspace_id'] ?? null;
+        $userId = $oauthData['user_id'] ?? null;
+        $frontendUrl = rtrim(
+            (string) (
+                $oauthData['frontend_url']
+                ?? $this->getFrontendUrl()
+            ),
+            '/'
+        );
 
         try {
-            if (!$workspaceId || !$userId) {
+            if ($request->filled('error')) {
                 throw new \RuntimeException(
-                    'Les informations OAuth Facebook sont absentes de la session et du cache.'
+                    (string) $request->query(
+                        'error_description',
+                        'L’autorisation Facebook a été refusée.'
+                    )
                 );
             }
 
-            $workspace = Workspace::where('id', $workspaceId)
+            if ($state === '') {
+                throw new \RuntimeException(
+                    'Le paramètre state Facebook est absent.'
+                );
+            }
+
+            if (!$oauthData || !$workspaceId || !$userId) {
+                throw new \RuntimeException(
+                    'Les informations OAuth Facebook sont absentes ou expirées du cache.'
+                );
+            }
+
+            $workspace = Workspace::query()
+                ->whereKey($workspaceId)
                 ->where('user_id', $userId)
                 ->firstOrFail();
 
-            $facebookUser = Socialite::driver('facebook')->user();
+            /*
+             * Socialite retourne un User Access Token.
+             * Ce token sert à récupérer les Pages et leurs Page Access Tokens.
+             */
+            $facebookUser = Socialite::driver('facebook')
+                ->stateless()
+                ->user();
 
-            $expiresIn = $facebookUser->expiresIn ?? null;
+            $userAccessToken = preg_replace(
+                '/\\s+/',
+                '',
+                trim((string) $facebookUser->token)
+            );
 
-            SocialAccount::updateOrCreate(
+            if ($userAccessToken === '') {
+                throw new \RuntimeException(
+                    'Facebook n’a pas retourné de token utilisateur valide.'
+                );
+            }
+
+            /* Vérifier les permissions réellement accordées. */
+            $permissionsResponse = Http::get(
+                'https://graph.facebook.com/v26.0/me/permissions',
                 [
-                    'user_id' => $userId,
-                    'workspace_id' => $workspace->id,
-                    'provider' => 'facebook',
-                    'provider_user_id' => $facebookUser->getId(),
-                ],
-                [
-                    'provider_name' => $facebookUser->getName(),
-                    'provider_email' => $facebookUser->getEmail(),
-                    'avatar' => $facebookUser->getAvatar(),
-                    'access_token' => $facebookUser->token,
-                    'refresh_token' => $facebookUser->refreshToken ?? null,
-                    'token_expires_at' => $expiresIn
-                        ? now()->addSeconds($expiresIn)
-                        : null,
-                    'metadata' => [
-                        'nickname' => $facebookUser->getNickname(),
-                    ],
+                    'access_token' => $userAccessToken,
                 ]
             );
 
-            session()->forget([
-                'facebook_user_id',
-                'facebook_workspace_id',
-                'facebook_frontend_url',
-                'facebook_user_token',
-                'facebook_oauth_state',
-            ]);
-            if ($state) {
-                Cache::forget('facebook_oauth_' . $state);
+            if ($permissionsResponse->failed()) {
+                Log::error(
+                    'Facebook permissions request failed',
+                    [
+                        'status' => $permissionsResponse->status(),
+                        'response' => $permissionsResponse->json(),
+                    ]
+                );
+
+                throw new \RuntimeException(
+                    'Impossible de vérifier les permissions Facebook.'
+                );
             }
 
-            $tokenParam = $userToken ? "&auth_token=" . urlencode($userToken) : "";
+            $grantedPermissions = collect(
+                $permissionsResponse->json('data', [])
+            )
+                ->filter(
+                    static fn (array $permission): bool =>
+                        ($permission['status'] ?? null) === 'granted'
+                )
+                ->pluck('permission')
+                ->values()
+                ->all();
+
+            $requiredPermissions = [
+                'pages_show_list',
+                'pages_read_engagement',
+                'pages_manage_posts',
+            ];
+
+            $missingPermissions = array_values(
+                array_diff(
+                    $requiredPermissions,
+                    $grantedPermissions
+                )
+            );
+
+            if ($missingPermissions !== []) {
+                throw new \RuntimeException(
+                    'Permissions Facebook manquantes : '
+                    . implode(', ', $missingPermissions)
+                    . '. Reconnectez le compte Facebook et acceptez toutes les autorisations.'
+                );
+            }
+
+            /*
+             * Récupérer les Pages administrées.
+             * Chaque Page contient son propre Page Access Token.
+             */
+            $pagesResponse = Http::get(
+                'https://graph.facebook.com/v26.0/me/accounts',
+                [
+                    'access_token' => $userAccessToken,
+                    'fields' => implode(',', [
+                        'id',
+                        'name',
+                        'access_token',
+                        'category',
+                        'tasks',
+                        'picture',
+                    ]),
+                    'limit' => 100,
+                ]
+            );
+
+            if ($pagesResponse->failed()) {
+                Log::error(
+                    'Facebook pages request failed',
+                    [
+                        'status' => $pagesResponse->status(),
+                        'response' => $pagesResponse->json(),
+                    ]
+                );
+
+                throw new \RuntimeException(
+                    (string) $pagesResponse->json(
+                        'error.message',
+                        'Impossible de récupérer les Pages Facebook.'
+                    )
+                );
+            }
+
+            $pages = collect(
+                $pagesResponse->json('data', [])
+            )
+                ->filter(
+                    static function (array $page): bool {
+                        $pageToken = preg_replace(
+                            '/\\s+/',
+                            '',
+                            trim((string) ($page['access_token'] ?? ''))
+                        );
+
+                        return !empty($page['id'])
+                            && !empty($page['name'])
+                            && $pageToken !== '';
+                    }
+                )
+                ->values();
+
+            if ($pages->isEmpty()) {
+                throw new \RuntimeException(
+                    'Aucune Page Facebook administrable n’a été trouvée.'
+                );
+            }
+
+            $savedPageIds = [];
+
+            foreach ($pages as $page) {
+                $pageId = (string) $page['id'];
+                $tasks = is_array($page['tasks'] ?? null)
+                    ? $page['tasks']
+                    : [];
+
+                if (
+                    $tasks !== []
+                    && !in_array('CREATE_CONTENT', $tasks, true)
+                ) {
+                    Log::warning(
+                        'Facebook Page ignored: CREATE_CONTENT task missing',
+                        [
+                            'page_id' => $pageId,
+                            'page_name' => $page['name'],
+                            'tasks' => $tasks,
+                        ]
+                    );
+
+                    continue;
+                }
+
+                $pageAccessToken = preg_replace(
+                    '/\\s+/',
+                    '',
+                    trim((string) $page['access_token'])
+                );
+
+                $pictureUrl =
+                    $page['picture']['data']['url']
+                    ?? null;
+
+                SocialAccount::updateOrCreate(
+                    [
+                        'user_id' => $userId,
+                        'workspace_id' => $workspace->id,
+                        'provider' => 'facebook',
+                        'provider_user_id' => $pageId,
+                    ],
+                    [
+                        'provider_name' => (string) $page['name'],
+                        'provider_email' => null,
+                        'avatar' => $pictureUrl,
+                        'access_token' => $pageAccessToken,
+                        'refresh_token' => null,
+                        'token_expires_at' => null,
+                        'metadata' => [
+                            'account_type' => 'facebook_page',
+                            'page_id' => $pageId,
+                            'page_name' => (string) $page['name'],
+                            'category' => $page['category'] ?? null,
+                            'tasks' => $tasks,
+                            'facebook_user_id' =>
+                                (string) $facebookUser->getId(),
+                            'facebook_user_name' =>
+                                $facebookUser->getName(),
+                            'granted_permissions' =>
+                                $grantedPermissions,
+                        ],
+                    ]
+                );
+
+                $savedPageIds[] = $pageId;
+            }
+
+            if ($savedPageIds === []) {
+                throw new \RuntimeException(
+                    'Aucune Page Facebook ne possède l’autorisation CREATE_CONTENT.'
+                );
+            }
+
+            /*
+             * Supprimer les anciens comptes Facebook du workspace
+             * qui ne correspondent plus aux Pages retournées.
+             */
+            SocialAccount::query()
+                ->where('user_id', $userId)
+                ->where('workspace_id', $workspace->id)
+                ->where('provider', 'facebook')
+                ->whereNotIn('provider_user_id', $savedPageIds)
+                ->delete();
+
+            Cache::forget('facebook_oauth_' . $state);
+
             return redirect(
-                "{$frontendUrl}/workspaces/{$workspaceId}/social-accounts?status=success&workspace_id={$workspaceId}&facebook=success{$tokenParam}"
+                "{$frontendUrl}/workspaces/{$workspaceId}"
+                . '/social-accounts?facebook=success'
+                . '&pages=' . count($savedPageIds)
             );
         } catch (\Throwable $exception) {
             report($exception);
 
-            Log::error('Facebook OAuth callback failed', [
-                'message' => $exception->getMessage(),
-            ]);
+            Log::error(
+                'Facebook OAuth callback failed',
+                [
+                    'message' => $exception->getMessage(),
+                    'workspace_id' => $workspaceId,
+                    'user_id' => $userId,
+                    'state_present' => $state !== '',
+                ]
+            );
 
-            session()->forget([
-                'facebook_user_id',
-                'facebook_workspace_id',
-                'facebook_frontend_url',
-                'facebook_user_token',
-                'facebook_oauth_state',
-            ]);
-            if ($state) {
+            if ($state !== '') {
                 Cache::forget('facebook_oauth_' . $state);
             }
 
-            $errorMessage = urlencode($exception->getMessage());
-            $tokenParam = $userToken ? "&auth_token=" . urlencode($userToken) : "";
+            $errorMessage = urlencode(
+                $exception->getMessage()
+            );
 
             if (!$workspaceId) {
                 return redirect(
-                    "{$frontendUrl}/workspaces?status=error&facebook=error&msg={$errorMessage}{$tokenParam}"
+                    "{$frontendUrl}?facebook=error"
+                    . "&msg={$errorMessage}"
                 );
             }
 
             return redirect(
-                "{$frontendUrl}/workspaces/{$workspaceId}/social-accounts?status=error&workspace_id={$workspaceId}&facebook=error&msg={$errorMessage}{$tokenParam}"
+                "{$frontendUrl}/workspaces/{$workspaceId}"
+                . '/social-accounts?facebook=error'
+                . "&msg={$errorMessage}"
             );
         }
     }
 
+    /*
+    |--------------------------------------------------------------------------
+    | Instagram OAuth
+    |--------------------------------------------------------------------------
+    */
 
+    public function startInstagram(Request $request)
+    {
+        $validated = $request->validate([
+            'workspace_id' => [
+                'required',
+                'integer',
+                'exists:workspaces,id',
+            ],
+        ]);
 
+        $workspace = Workspace::query()
+            ->whereKey($validated['workspace_id'])
+            ->where('user_id', $request->user()->id)
+            ->firstOrFail();
 
-    public function startInstagram(Request $request){
+        $oauthToken = Str::random(64);
 
-    $validated = $request->validate([
-        'workspace_id' => [
-            'required',
-            'integer',
-            'exists:workspaces,id',
-        ],
-        'frontend_url' => ['nullable', 'string', 'url'],
-    ]);
-
-    $workspace = Workspace::where('id', $validated['workspace_id'])
-        ->where('user_id', $request->user()->id)
-        ->firstOrFail();
-
-        $oauthToken = $workspace->id . '_' . Str::random(56);
-        $frontendUrl = $this->extractFrontendUrl($request);
-        $bearerToken = $request->bearerToken();
-
-        $cacheData = [
-            'user_id' => $request->user()->id,
-            'workspace_id' => $workspace->id,
-            'frontend_url' => $frontendUrl,
-            'user_token' => $bearerToken,
-            'oauth_token' => $oauthToken,
-        ];
-
+        /*
+         * La même clé sera conservée pendant tout le flux OAuth :
+         *
+         * startInstagram()
+         *     ↓
+         * redirectInstagram()
+         *     ↓
+         * Instagram
+         *     ↓
+         * callbackInstagram()
+         */
         Cache::put(
             'instagram_oauth_' . $oauthToken,
-            $cacheData,
-            now()->addMinutes(30)
-        );
-        Cache::put(
-            'instagram_state_' . $oauthToken,
-            $cacheData,
-            now()->addMinutes(30)
+            [
+                'user_id' => $request->user()->id,
+                'workspace_id' => $workspace->id,
+            ],
+            now()->addMinutes(15)
         );
 
         return response()->json([
-            'url' => url('/auth/instagram')
-                . '?oauth_token='
-                . $oauthToken,
+            'url' => url(
+                '/auth/instagram?oauth_token=' . $oauthToken
+            ),
         ]);
     }
 
-    public function redirectInstagram(Request $request): RedirectResponse
-    {
+    public function redirectInstagram(
+        Request $request
+    ): RedirectResponse {
         $oauthToken = $request->query('oauth_token');
 
         if (!$oauthToken) {
-            abort(400, 'Le token OAuth Instagram est obligatoire.');
+            abort(
+                400,
+                'Le token OAuth Instagram est obligatoire.'
+            );
         }
 
-        $oauthData = Cache::get('instagram_oauth_' . $oauthToken)
-            ?? Cache::get('instagram_state_' . $oauthToken);
+        $oauthData = Cache::get(
+            'instagram_oauth_' . $oauthToken
+        );
 
         if (!$oauthData) {
-            abort(401, 'Le token OAuth Instagram est invalide ou expiré.');
+            abort(
+                401,
+                'Le token OAuth Instagram est invalide ou expiré.'
+            );
         }
 
-        session([
-            'instagram_user_id' => $oauthData['user_id'],
-            'instagram_workspace_id' => $oauthData['workspace_id'],
-            'instagram_frontend_url' => $oauthData['frontend_url'] ?? null,
-            'instagram_user_token' => $oauthData['user_token'] ?? null,
-            'instagram_oauth_state' => $oauthToken,
-        ]);
-
+        /*
+         * Ne pas supprimer la clé ici.
+         * callbackInstagram() doit encore pouvoir la récupérer.
+         */
         $query = http_build_query([
-            'client_id' => config('services.instagram.client_id'),
-            'redirect_uri' => config('services.instagram.redirect'),
+            'client_id' =>
+                config('services.instagram.client_id'),
+
+            'redirect_uri' =>
+                config('services.instagram.redirect'),
+
             'response_type' => 'code',
+
             'scope' => implode(',', [
                 'instagram_business_basic',
                 'instagram_business_content_publish',
             ]),
+
             'state' => $oauthToken,
         ]);
 
@@ -289,31 +516,28 @@ class SocialAuthController extends Controller
         );
     }
 
-    public function callbackInstagram(Request $request): RedirectResponse
-    {
+    public function callbackInstagram(
+        Request $request
+    ): RedirectResponse {
         $returnedState = $request->query('state');
-        $stateWorkspaceId = null;
-        if ($returnedState && str_contains($returnedState, '_')) {
-            $parts = explode('_', $returnedState);
-            if (is_numeric($parts[0])) {
-                $stateWorkspaceId = (int) $parts[0];
-            }
-        }
+        $frontendUrl = $this->getFrontendUrl();
 
         $oauthData = $returnedState
-            ? (Cache::get('instagram_oauth_' . $returnedState) ?? Cache::get('instagram_state_' . $returnedState))
+            ? Cache::get(
+                'instagram_oauth_' . $returnedState
+            )
             : null;
 
-        $workspaceId = session('instagram_workspace_id') ?? ($oauthData['workspace_id'] ?? $stateWorkspaceId);
-        $userId = session('instagram_user_id') ?? ($oauthData['user_id'] ?? null);
-        $savedState = session('instagram_oauth_state') ?? ($oauthData['oauth_token'] ?? $returnedState ?? null);
-        $userToken = session('instagram_user_token') ?? ($oauthData['user_token'] ?? null);
-        $frontendUrl = session('instagram_frontend_url') ?? ($oauthData['frontend_url'] ?? env('FRONTEND_URL', 'http://localhost:5173'));
-        $frontendUrl = rtrim($frontendUrl, '/');
+        $workspaceId =
+            $oauthData['workspace_id'] ?? null;
+
+        $userId =
+            $oauthData['user_id'] ?? null;
 
         try {
             /*
-             * 1. Vérifier si l'utilisateur a refusé l'autorisation.
+             * 1. Vérifier si l’utilisateur a refusé
+             * l’autorisation.
              */
             if ($request->filled('error')) {
                 throw new \RuntimeException(
@@ -325,31 +549,37 @@ class SocialAuthController extends Controller
             }
 
             /*
-             * 2. Vérifier les informations conservées dans la session ou le cache.
+             * 2. Vérifier le paramètre state.
              */
-            if (!$workspaceId || !$userId) {
+            if (!$returnedState) {
                 throw new \RuntimeException(
-                    'Les informations OAuth Instagram sont absentes de la session et du cache.'
+                    'Le paramètre state Instagram est absent.'
                 );
             }
 
             /*
-             * 3. Vérifier le paramètre state pour protéger le flux OAuth.
+             * 3. Vérifier les informations enregistrées
+             * dans le cache.
              */
-            if (
-                !$savedState ||
-                !$returnedState ||
-                !hash_equals((string) $savedState, (string) $returnedState)
-            ) {
+            if (!$oauthData || !$workspaceId || !$userId) {
                 throw new \RuntimeException(
-                    'Le paramètre state Instagram est invalide.'
+                    'Les informations OAuth Instagram sont absentes ou expirées du cache.'
                 );
             }
 
+            Log::info('Instagram OAuth callback reçu', [
+                'state_present' => true,
+                'cache_exists' => true,
+                'workspace_id' => $workspaceId,
+                'user_id' => $userId,
+            ]);
+
             /*
-             * 4. Vérifier que le workspace appartient à l'utilisateur.
+             * 4. Vérifier que le workspace appartient bien
+             * à l’utilisateur.
              */
-            $workspace = Workspace::where('id', $workspaceId)
+            $workspace = Workspace::query()
+                ->whereKey($workspaceId)
                 ->where('user_id', $userId)
                 ->firstOrFail();
 
@@ -365,7 +595,7 @@ class SocialAuthController extends Controller
             }
 
             /*
-             * 6. Échanger le code contre un token de courte durée.
+             * 6. Échanger le code contre un token court.
              */
             $shortTokenResponse = Http::asForm()->post(
                 'https://api.instagram.com/oauth/access_token',
@@ -382,15 +612,17 @@ class SocialAuthController extends Controller
                     'redirect_uri' =>
                         config('services.instagram.redirect'),
 
-                    'code' =>
-                        $code,
+                    'code' => $code,
                 ]
             );
 
             if ($shortTokenResponse->failed()) {
                 Log::error('Instagram short token error', [
-                    'status' => $shortTokenResponse->status(),
-                    'response' => $shortTokenResponse->json(),
+                    'status' =>
+                        $shortTokenResponse->status(),
+
+                    'response' =>
+                        $shortTokenResponse->json(),
                 ]);
 
                 throw new \RuntimeException(
@@ -411,15 +643,18 @@ class SocialAuthController extends Controller
             }
 
             /*
-             * 7. Échanger le token court contre un token longue durée.
+             * 7. Essayer d’obtenir un token longue durée.
              */
             $longTokenResponse = Http::get(
                 'https://graph.instagram.com/access_token',
                 [
-                    'grant_type' => 'ig_exchange_token',
+                    'grant_type' =>
+                        'ig_exchange_token',
 
                     'client_secret' =>
-                        config('services.instagram.client_secret'),
+                        config(
+                            'services.instagram.client_secret'
+                        ),
 
                     'access_token' =>
                         $shortAccessToken,
@@ -434,21 +669,27 @@ class SocialAuthController extends Controller
                 $expiresIn =
                     $longTokenResponse->json('expires_in');
             } else {
-                /*
-                 * Pendant les premiers tests, on peut conserver le token court
-                 * si l'échange longue durée échoue.
-                 */
-                Log::warning('Instagram long token exchange failed', [
-                    'status' => $longTokenResponse->status(),
-                    'response' => $longTokenResponse->json(),
-                ]);
+                Log::warning(
+                    'Instagram long token exchange failed',
+                    [
+                        'status' =>
+                            $longTokenResponse->status(),
 
+                        'response' =>
+                            $longTokenResponse->json(),
+                    ]
+                );
+
+                /*
+                 * En cas d’échec du token long, on utilise
+                 * temporairement le token court.
+                 */
                 $accessToken = $shortAccessToken;
                 $expiresIn = 3600;
             }
 
             /*
-             * 8. Récupérer le profil Instagram professionnel.
+             * 8. Récupérer les informations du profil.
              */
             $profileResponse = Http::get(
                 'https://graph.instagram.com/me',
@@ -478,9 +719,6 @@ class SocialAuthController extends Controller
 
             $profile = $profileResponse->json();
 
-            /*
-             * Meta peut retourner user_id ou id selon l'endpoint/version.
-             */
             $providerUserId =
                 $profile['user_id']
                 ?? $profile['id']
@@ -493,14 +731,15 @@ class SocialAuthController extends Controller
             }
 
             /*
-             * 9. Enregistrer ou mettre à jour le compte Instagram.
+             * 9. Enregistrer ou mettre à jour le compte.
              */
             SocialAccount::updateOrCreate(
                 [
                     'user_id' => $userId,
                     'workspace_id' => $workspace->id,
                     'provider' => 'instagram',
-                    'provider_user_id' => (string) $providerUserId,
+                    'provider_user_id' =>
+                        (string) $providerUserId,
                 ],
                 [
                     'provider_name' =>
@@ -514,12 +753,19 @@ class SocialAuthController extends Controller
                         $profile['profile_picture_url']
                         ?? null,
 
+                    /*
+                     * Le modèle SocialAccount chiffre
+                     * automatiquement le token grâce au cast
+                     * encrypted.
+                     */
                     'access_token' => $accessToken,
 
                     'refresh_token' => null,
 
                     'token_expires_at' => $expiresIn
-                        ? now()->addSeconds((int) $expiresIn)
+                        ? now()->addSeconds(
+                            (int) $expiresIn
+                        )
                         : null,
 
                     'metadata' => [
@@ -536,57 +782,42 @@ class SocialAuthController extends Controller
             );
 
             /*
-             * 10. Nettoyer la session et le cache.
+             * 10. Supprimer le cache seulement après avoir
+             * terminé correctement tout le flux.
              */
-            session()->forget([
-                'instagram_user_id',
-                'instagram_workspace_id',
-                'instagram_frontend_url',
-                'instagram_user_token',
-                'instagram_oauth_state',
-            ]);
-            if ($returnedState) {
-                Cache::forget('instagram_oauth_' . $returnedState);
-                Cache::forget('instagram_state_' . $returnedState);
-            }
+            Cache::forget(
+                'instagram_oauth_' . $returnedState
+            );
 
             /*
-             * 11. Retourner vers l'URL client d'origine avec les indicateurs de statut et token d'authentification.
+             * 11. Retourner vers le frontend du navigateur.
              */
-            $tokenParam = $userToken ? "&auth_token=" . urlencode($userToken) : "";
             return redirect(
-                "{$frontendUrl}/workspaces/{$workspaceId}/social-accounts?status=success&workspace_id={$workspaceId}&instagram=success{$tokenParam}"
+                "{$frontendUrl}/workspaces/{$workspaceId}/social-accounts?instagram=success"
             );
         } catch (\Throwable $exception) {
             report($exception);
 
             Log::error('Instagram OAuth callback failed', [
                 'message' => $exception->getMessage(),
+                'state' => $returnedState,
+                'workspace_id' => $workspaceId,
             ]);
 
-            session()->forget([
-                'instagram_user_id',
-                'instagram_workspace_id',
-                'instagram_frontend_url',
-                'instagram_user_token',
-                'instagram_oauth_state',
-            ]);
             if ($returnedState) {
                 Cache::forget('instagram_oauth_' . $returnedState);
-                Cache::forget('instagram_state_' . $returnedState);
             }
 
-            $errorMessage = urlencode($exception->getMessage());
-            $tokenParam = $userToken ? "&auth_token=" . urlencode($userToken) : "";
+            $errorMsg = urlencode($exception->getMessage());
 
             if (!$workspaceId) {
                 return redirect(
-                    "{$frontendUrl}/workspaces?status=error&instagram=error&msg={$errorMessage}{$tokenParam}"
+                    "{$frontendUrl}?instagram=error&msg={$errorMsg}"
                 );
             }
 
             return redirect(
-                "{$frontendUrl}/workspaces/{$workspaceId}/social-accounts?status=error&workspace_id={$workspaceId}&instagram=error&msg={$errorMessage}{$tokenParam}"
+                "{$frontendUrl}/workspaces/{$workspaceId}/social-accounts?instagram=error&msg={$errorMsg}"
             );
         }
     }

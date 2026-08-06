@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use RuntimeException;
 
 class N8nService
@@ -23,14 +24,7 @@ class N8nService
         );
     }
 
-    public function publishPost(array $payload): array
-    {
-        return $this->callWorkflow(
-            config('services.n8n.publish_url'),
-            $payload
-        );
-    }
-
+   
     public function improvePost(array $payload): array
     {
         return $this->callWorkflow(
@@ -146,4 +140,50 @@ class N8nService
 
         return $data;
     }
+
+public function publishPost(array $payload): array
+{
+    $url = config('services.n8n.publish_url');
+
+    if (!$url) {
+        throw new \RuntimeException(
+            'Le webhook n8n de publication n’est pas configuré.'
+        );
+    }
+
+    $headerName = config(
+        'services.n8n.auth_header',
+        'X-SocialLink-Secret'
+    );
+
+    $headerValue = config('services.n8n.auth_value');
+
+    $headers = [
+        'Accept' => 'application/json',
+    ];
+
+    if ($headerValue) {
+        $headers[$headerName] = $headerValue;
+    }
+
+    $response = Http::timeout(120)
+        ->withHeaders($headers)
+        ->post($url, $payload);
+
+    if ($response->failed()) {
+        Log::error('n8n publish webhook failed', [
+            'status' => $response->status(),
+            'response' => $response->json(),
+        ]);
+
+        throw new \RuntimeException(
+            $response->json('message')
+            ?? 'Le workflow n8n de publication a échoué.'
+        );
+    }
+
+    return $response->json() ?? [
+        'success' => true,
+    ];
+}
 }
