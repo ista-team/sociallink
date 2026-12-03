@@ -12,6 +12,8 @@ class Publication extends Model
 
     protected $fillable = [
         'workspace_id',
+        'owner_id',
+        'owner_type',
         'social_account_id',
         'content_strategy_id',
         'title',

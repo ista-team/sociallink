@@ -8,101 +8,175 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use RuntimeException;
 
 class DispatchToN8nJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    /**
-     * Number of times the job may be attempted.
-     */
     public int $tries = 3;
 
-    /**
-     * Number of seconds to wait before retrying the job.
-     */
     public int $backoff = 60;
 
-    /**
-     * The number of seconds the job can run before timing out.
-     */
     public int $timeout = 30;
 
-    public function __construct(public ScheduledPost $scheduledPost) {}
+    public function __construct(
+        public ScheduledPost $scheduledPost
+    ) {
+    }
 
-    /**
-     * Execute the job: send the scheduled post payload to n8n.
-     */
     public function handle(): void
     {
-        $n8nWebhookUrl = config('services.n8n.webhook_url');
+        /*
+        |--------------------------------------------------------------------------
+        | Recharger les relations
+        |--------------------------------------------------------------------------
+        */
 
-        if (!$n8nWebhookUrl) {
-            Log::critical('DispatchToN8nJob: N8N_WEBHOOK_URL is not configured.');
-            $this->fail('N8N_WEBHOOK_URL is not configured.');
-            return;
-        }
+        $this->scheduledPost->refresh();
 
-        // Reload with relations to ensure fresh data
-        $this->scheduledPost->load(['publication', 'socialAccount']);
+        $this->scheduledPost->load([
+            'publication',
+            'socialAccount',
+        ]);
 
-        $account     = $this->scheduledPost->socialAccount;
         $publication = $this->scheduledPost->publication;
+        $socialAccount = $this->scheduledPost->socialAccount;
 
-        // access_token is in $hidden — use getRawOriginal() to retrieve the
-        // raw (or encrypted-then-decrypted) value for internal n8n use only.
-        $accessToken = $account?->access_token; // cast handles decryption if encrypted
+        /*
+        |--------------------------------------------------------------------------
+        | Vérifications
+        |--------------------------------------------------------------------------
+        */
 
-        $payload = [
-            'scheduled_post_id' => $this->scheduledPost->id,
-            'scheduled_at'      => $this->scheduledPost->scheduled_at->toISOString(),
-            'platform'          => $account?->platform,
-            'account_id'        => $account?->account_id,
-            'access_token'      => $accessToken,   // ← required for n8n to publish
-            'content'           => $publication?->body,
-            'title'             => $publication?->title,
-            'media_urls'        => $publication?->media_urls ?? [],
-        ];
-
-        $response = Http::timeout(30)->post($n8nWebhookUrl . '/schedule-post', $payload);
-
-        if ($response->successful()) {
-            $updateData = ['status' => 'dispatched'];
-
-            if (isset($response->json()['execution_id'])) {
-                $updateData['n8n_execution_id'] = $response->json()['execution_id'];
-            }
-
-            $this->scheduledPost->update($updateData);
-
-            Log::info('DispatchToN8nJob: Post dispatched to n8n.', [
-                'scheduled_post_id' => $this->scheduledPost->id,
-            ]);
-        } else {
-            // Non-2xx response — throw so the job retries
-            throw new \RuntimeException(
-                'n8n returned HTTP ' . $response->status() . ': ' . $response->body()
+        if (!$publication) {
+            throw new RuntimeException(
+                'La publication associée est introuvable.'
             );
         }
+
+        if (!$socialAccount) {
+            throw new RuntimeException(
+                'Le compte social associé est introuvable.'
+            );
+        }
+
+        if (
+            !is_string($socialAccount->access_token)
+            || trim($socialAccount->access_token) === ''
+        ) {
+            throw new RuntimeException(
+                'Le compte social ne possède pas de token valide.'
+            );
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Vérifier la plateforme
+        |--------------------------------------------------------------------------
+        */
+
+        $provider = strtolower(
+            trim((string) $socialAccount->provider)
+        );
+
+        if (
+            !in_array(
+                $provider,
+                ['facebook', 'instagram'],
+                true
+            )
+        ) {
+            throw new RuntimeException(
+                "La plateforme {$provider} n'est pas prise en charge."
+            );
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Passer la publication en cours de publication
+        |--------------------------------------------------------------------------
+        */
+
+        $publication->update([
+            'social_account_id' => $socialAccount->id,
+            'platform' => $provider,
+            'status' => 'publishing',
+        ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Marquer le ScheduledPost comme envoyé
+        |--------------------------------------------------------------------------
+        */
+
+        $this->scheduledPost->update([
+            'status' => 'dispatched',
+            'error_message' => null,
+        ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Utiliser EXACTEMENT le même job que Publish Now
+        |--------------------------------------------------------------------------
+        */
+
+        PublishPostToN8nJob::dispatch(
+            $publication->id,
+            $socialAccount->id
+        );
+
+        Log::info(
+            'Publication programmée envoyée vers PublishPostToN8nJob',
+            [
+                'scheduled_post_id' =>
+                    $this->scheduledPost->id,
+
+                'publication_id' =>
+                    $publication->id,
+
+                'social_account_id' =>
+                    $socialAccount->id,
+
+                'platform' =>
+                    $provider,
+            ]
+        );
     }
 
     /**
-     * Handle a job failure after all retries are exhausted.
+     * Appelé après l'échec définitif du job.
      */
-    public function failed(\Throwable $e): void
+    public function failed(\Throwable $exception): void
     {
-        Log::error('DispatchToN8nJob: All retries exhausted.', [
-            'scheduled_post_id' => $this->scheduledPost->id,
-            'error'             => $e->getMessage(),
-        ]);
+        Log::error(
+            'Échec du dispatch de la publication programmée',
+            [
+                'scheduled_post_id' =>
+                    $this->scheduledPost->id,
+
+                'error' =>
+                    $exception->getMessage(),
+            ]
+        );
 
         $this->scheduledPost->update([
-            'status'        => 'failed',
-            'error_message' => $e->getMessage(),
-            'retry_count'   => $this->attempts(),
+            'status' => 'failed',
+            'error_message' => $exception->getMessage(),
+            'retry_count' => $this->attempts(),
         ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Mettre également la publication en failed
+        |--------------------------------------------------------------------------
+        */
+
+        $this->scheduledPost
+            ->publication()
+            ->update([
+                'status' => 'failed',
+            ]);
     }
-    
 }

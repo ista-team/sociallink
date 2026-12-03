@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
-use App\Jobs\DispatchToN8nJob;
 use App\Models\ScheduledPost;
 use App\Models\Workspace;
 use Illuminate\Http\Request;
@@ -35,121 +34,259 @@ class SchedulingController extends Controller
             ->findOrFail($workspaceId);
 
         $validated = $request->validate([
-            // Fix #6: social_account_id is required — n8n needs a platform + token
-            'publication_id'    => ['required', 'integer', 'exists:publications,id'],
-            'social_account_id' => ['required', 'integer', 'exists:social_accounts,id'],
-            'scheduled_at'      => ['required', 'date', 'after:now'],
+            'publication_id' => [
+                'required',
+                'integer',
+                'exists:publications,id',
+            ],
+
+            'social_account_id' => [
+                'required',
+                'integer',
+                'exists:social_accounts,id',
+            ],
+
+            'scheduled_at' => [
+                'required',
+                'date',
+                'after:now',
+            ],
         ]);
 
-        // Ensure the publication belongs to this workspace
-        $publication = $workspace->publications()->findOrFail($validated['publication_id']);
+        /*
+        |--------------------------------------------------------------------------
+        | Vérifier que la publication appartient au workspace
+        |--------------------------------------------------------------------------
+        */
 
-        // Prevent double-scheduling an already-scheduled publication
+        $publication = $workspace
+            ->publications()
+            ->findOrFail($validated['publication_id']);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Empêcher une double programmation
+        |--------------------------------------------------------------------------
+        */
+
         if ($publication->status === 'scheduled') {
             return response()->json([
                 'message' => 'Cette publication est déjà planifiée.',
             ], 422);
         }
 
+        /*
+        |--------------------------------------------------------------------------
+        | Créer le ScheduledPost
+        |--------------------------------------------------------------------------
+        |
+        | IMPORTANT :
+        | On enregistre seulement la date ici.
+        |
+        | On NE lance PAS DispatchToN8nJob ici.
+        | La commande posts:dispatch-due s'occupera de publier le post
+        | lorsque scheduled_at <= now().
+        |
+        */
+
         $scheduledPost = ScheduledPost::create([
-            'workspace_id'      => $workspace->id,
-            'publication_id'    => $publication->id,
+            'workspace_id' => $workspace->id,
+            'publication_id' => $publication->id,
             'social_account_id' => $validated['social_account_id'],
-            'scheduled_at'      => $validated['scheduled_at'],
-            'status'            => 'pending',
+            'scheduled_at' => $validated['scheduled_at'],
+            'status' => 'pending',
         ]);
 
-        // Update publication status
-        $publication->update(['status' => 'scheduled']);
+        /*
+        |--------------------------------------------------------------------------
+        | Mettre la publication en scheduled
+        |--------------------------------------------------------------------------
+        */
 
-        // Fix #1: Dispatch via a queued Job instead of a synchronous HTTP call.
-        // The job runs at 'scheduled_at' time so n8n is only triggered when the
-        // post is actually due — not immediately at scheduling time.
-        DispatchToN8nJob::dispatch($scheduledPost)->delay($scheduledPost->scheduled_at);
+        $publication->update([
+            'status' => 'scheduled',
+        ]);
 
         return response()->json([
-            'message'        => 'Publication planifiée avec succès',
-            'scheduled_post' => $scheduledPost->load(['publication', 'socialAccount']),
+            'message' => 'Publication planifiée avec succès.',
+            'scheduled_post' => $scheduledPost->load([
+                'publication',
+                'socialAccount',
+            ]),
         ], 201);
     }
 
     /**
      * Afficher un post planifié.
      */
-    public function show(Request $request, string $workspaceId, string $id)
-    {
-        $workspace = Workspace::where('user_id', $request->user()->id)
-            ->findOrFail($workspaceId);
+    public function show(
+        Request $request,
+        string $workspaceId,
+        string $id
+    ) {
+        $workspace = Workspace::where(
+            'user_id',
+            $request->user()->id
+        )->findOrFail($workspaceId);
 
-        $scheduledPost = $workspace->scheduledPosts()
-            ->with(['publication', 'socialAccount'])
+        $scheduledPost = $workspace
+            ->scheduledPosts()
+            ->with([
+                'publication',
+                'socialAccount',
+            ])
             ->findOrFail($id);
 
         return response()->json($scheduledPost);
     }
 
     /**
-     * Replanifier un post (changer la date).
+     * Replanifier un post.
      */
-    public function update(Request $request, string $workspaceId, string $id)
-    {
-        $workspace = Workspace::where('user_id', $request->user()->id)
-            ->findOrFail($workspaceId);
+    public function update(
+        Request $request,
+        string $workspaceId,
+        string $id
+    ) {
+        $workspace = Workspace::where(
+            'user_id',
+            $request->user()->id
+        )->findOrFail($workspaceId);
 
-        $scheduledPost = $workspace->scheduledPosts()->findOrFail($id);
+        $scheduledPost = $workspace
+            ->scheduledPosts()
+            ->findOrFail($id);
 
-        if (!in_array($scheduledPost->status, ['pending', 'failed'])) {
+        /*
+        |--------------------------------------------------------------------------
+        | Seulement pending ou failed peuvent être replanifiés
+        |--------------------------------------------------------------------------
+        */
+
+        if (
+            !in_array(
+                $scheduledPost->status,
+                ['pending', 'failed'],
+                true
+            )
+        ) {
             return response()->json([
-                'message' => 'Seuls les posts en attente ou en échec peuvent être replanifiés.',
+                'message' =>
+                    'Seuls les posts en attente ou en échec peuvent être replanifiés.',
             ], 422);
         }
 
         $validated = $request->validate([
-            'scheduled_at'      => ['required', 'date', 'after:now'],
-            'social_account_id' => ['required', 'integer', 'exists:social_accounts,id'],
+            'scheduled_at' => [
+                'required',
+                'date',
+                'after:now',
+            ],
+
+            'social_account_id' => [
+                'required',
+                'integer',
+                'exists:social_accounts,id',
+            ],
         ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Modifier la programmation
+        |--------------------------------------------------------------------------
+        |
+        | Encore une fois :
+        | PAS de DispatchToN8nJob ici.
+        |
+        | posts:dispatch-due détectera automatiquement la nouvelle heure.
+        |
+        */
 
         $scheduledPost->update([
-            'scheduled_at'      => $validated['scheduled_at'],
+            'scheduled_at' => $validated['scheduled_at'],
             'social_account_id' => $validated['social_account_id'],
-            'status'            => 'pending',
-            'error_message'     => null,
-            'retry_count'       => 0,
-            'n8n_execution_id'  => null,
+            'status' => 'pending',
+            'error_message' => null,
+            'retry_count' => 0,
+            'n8n_execution_id' => null,
         ]);
 
-        // Re-dispatch with new schedule time
-        DispatchToN8nJob::dispatch($scheduledPost)->delay($scheduledPost->scheduled_at);
+        /*
+        |--------------------------------------------------------------------------
+        | Remettre la publication en scheduled
+        |--------------------------------------------------------------------------
+        */
+
+        if ($scheduledPost->publication) {
+            $scheduledPost->publication->update([
+                'status' => 'scheduled',
+            ]);
+        }
 
         return response()->json([
-            'message'        => 'Post replanifié avec succès',
-            'scheduled_post' => $scheduledPost->load(['publication', 'socialAccount']),
+            'message' => 'Post replanifié avec succès.',
+            'scheduled_post' => $scheduledPost->fresh()->load([
+                'publication',
+                'socialAccount',
+            ]),
         ]);
     }
 
     /**
      * Annuler un post planifié.
      */
-    public function destroy(Request $request, string $workspaceId, string $id)
-    {
-        $workspace = Workspace::where('user_id', $request->user()->id)
-            ->findOrFail($workspaceId);
+    public function destroy(
+        Request $request,
+        string $workspaceId,
+        string $id
+    ) {
+        $workspace = Workspace::where(
+            'user_id',
+            $request->user()->id
+        )->findOrFail($workspaceId);
 
-        $scheduledPost = $workspace->scheduledPosts()->findOrFail($id);
+        $scheduledPost = $workspace
+            ->scheduledPosts()
+            ->with('publication')
+            ->findOrFail($id);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Un post publié ne peut plus être annulé
+        |--------------------------------------------------------------------------
+        */
 
         if ($scheduledPost->status === 'published') {
             return response()->json([
-                'message' => 'Un post déjà publié ne peut pas être annulé.',
+                'message' =>
+                    'Un post déjà publié ne peut pas être annulé.',
             ], 422);
         }
 
-        $scheduledPost->update(['status' => 'cancelled']);
+        /*
+        |--------------------------------------------------------------------------
+        | Annuler le ScheduledPost
+        |--------------------------------------------------------------------------
+        */
 
-        // Revert publication status to draft
+        $scheduledPost->update([
+            'status' => 'cancelled',
+        ]);
+
+        /*
+        |--------------------------------------------------------------------------
+        | Remettre la publication en draft
+        |--------------------------------------------------------------------------
+        */
+
         if ($scheduledPost->publication) {
-            $scheduledPost->publication->update(['status' => 'draft']);
+            $scheduledPost->publication->update([
+                'status' => 'draft',
+            ]);
         }
 
-        return response()->json(['message' => 'Post planifié annulé avec succès']);
+        return response()->json([
+            'message' => 'Post planifié annulé avec succès.',
+        ]);
     }
 }

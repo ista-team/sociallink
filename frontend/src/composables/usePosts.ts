@@ -28,9 +28,13 @@ export function usePosts(workspaceId: number) {
   const { loading: improving, error: improveError, execute: executeImprove } = useApi<{
     success: boolean
     message: string
-    publication: Publication
-    post: Publication         // backend also returns 'post' as an alias
-    improvements: { title?: string; content?: string; caption?: string; image_url?: string }
+    title?: string
+    content?: string
+    image_url?: string
+    publication?: Publication
+    post?: Publication
+    improvements?: { title?: string; content?: string; caption?: string; image_url?: string }
+    improved?: { title?: string; content?: string; image_url?: string }
   }>()
 
   const base = `/workspaces/${workspaceId}`
@@ -111,20 +115,39 @@ export function usePosts(workspaceId: number) {
       apiClient.post(`${base}/publications/${id}/improve`, payload),
     )
     if (result) {
-      // Backend returns the updated publication under both 'publication' and 'post'.
-      // Prefer 'post' (newer) then fall back to 'publication'.
-      const updated: Publication | undefined = result.post ?? result.publication
-      if (updated) {
-        // Explicitly sync computed accessor fields → raw DB field names so the
-        // template (which reads post.body / post.media_urls) always updates.
-        if (updated.content && !updated.body) {
-          updated.body = updated.content
-        }
-        if (updated.image_url && (!updated.media_urls || updated.media_urls.length === 0)) {
-          updated.media_urls = [updated.image_url]
-        }
-        postStore.updatePost(updated)
+      const updatedFromResponse: Publication | undefined = result.post ?? result.publication
+      const fallbackContent = result.content ?? result.improved?.content ?? result.improvements?.content
+      const fallbackTitle = result.title ?? result.improved?.title ?? result.improvements?.title
+      const fallbackImage = result.image_url ?? result.improved?.image_url ?? result.improvements?.image_url
+
+      const updated: Publication | undefined = updatedFromResponse ?? {
+        id,
+        workspace_id: Number(workspaceId),
+        title: fallbackTitle ?? null,
+        body: fallbackContent ?? '',
+        content: fallbackContent ?? '',
+        media_urls: fallbackImage ? [fallbackImage] : [],
+        image_url: fallbackImage ?? null,
+        platform: null,
+        status: 'draft',
+        published_at: null,
+        platform_post_id: null,
+        social_account_id: null,
+        content_strategy_id: null,
+        ai_generated: false,
+        ai_prompt: null,
+        metadata: null,
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
       }
+
+      if (updated.content && !updated.body) {
+        updated.body = updated.content
+      }
+      if (updated.image_url && (!updated.media_urls || updated.media_urls.length === 0)) {
+        updated.media_urls = [updated.image_url]
+      }
+      postStore.updatePost(updated)
     }
     return result ?? null
   }

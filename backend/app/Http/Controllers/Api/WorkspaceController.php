@@ -13,10 +13,9 @@ class WorkspaceController extends Controller
      */
     public function index(Request $request)
     {
-        $workspaces = Workspace::where(
-            'user_id',
-            $request->user()->id
-        )->get();
+        $workspaces = Workspace::where('user_id', $request->user()->id)
+            ->latest()
+            ->get();
 
         return response()->json($workspaces);
     }
@@ -28,7 +27,7 @@ class WorkspaceController extends Controller
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255'],
-            'description' => ['nullable', 'string'],
+            'description' => ['nullable', 'string', 'max:2000'],
         ]);
 
         $workspace = Workspace::create([
@@ -38,7 +37,7 @@ class WorkspaceController extends Controller
         ]);
 
         return response()->json([
-            'message' => 'Workspace créé avec succès',
+            'message' => 'Workspace créé avec succès.',
             'workspace' => $workspace,
         ], 201);
     }
@@ -48,8 +47,9 @@ class WorkspaceController extends Controller
      */
     public function show(Request $request, string $id)
     {
-        $workspace = Workspace::where('user_id', $request->user()->id)
-            ->findOrFail($id);
+        $workspace = Workspace::where('id', $id)
+            ->where('user_id', $request->user()->id)
+            ->firstOrFail();
 
         return response()->json($workspace);
     }
@@ -59,22 +59,20 @@ class WorkspaceController extends Controller
      */
     public function update(Request $request, string $id)
     {
-        $workspace = Workspace::where('user_id', $request->user()->id)
-            ->findOrFail($id);
+        $workspace = Workspace::where('id', $id)
+            ->where('user_id', $request->user()->id)
+            ->firstOrFail();
 
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
-            'description' => ['nullable', 'string'],
+            'name' => ['sometimes', 'required', 'string', 'max:255'],
+            'description' => ['sometimes', 'nullable', 'string', 'max:2000'],
         ]);
 
-        $workspace->update([
-            'name' => $validated['name'],
-            'description' => $validated['description'] ?? null,
-        ]);
+        $workspace->update($validated);
 
         return response()->json([
-            'message' => 'Workspace modifié avec succès',
-            'workspace' => $workspace,
+            'message' => 'Workspace modifié avec succès.',
+            'workspace' => $workspace->fresh(),
         ]);
     }
 
@@ -83,13 +81,14 @@ class WorkspaceController extends Controller
      */
     public function destroy(Request $request, string $id)
     {
-        $workspace = Workspace::where('user_id', $request->user()->id)
-            ->findOrFail($id);
+        $workspace = Workspace::where('id', $id)
+            ->where('user_id', $request->user()->id)
+            ->firstOrFail();
 
         $workspace->delete();
 
         return response()->json([
-            'message' => 'Workspace supprimé avec succès',
+            'message' => 'Workspace supprimé avec succès.',
         ]);
     }
 }

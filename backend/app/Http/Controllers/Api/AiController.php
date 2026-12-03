@@ -308,19 +308,29 @@ class AiController extends Controller
         ]);
     }
 
-    /**
-     * Améliorer un texte existant via n8n.
+/**
+     * Améliorer un contenu existant (Texte, Image, ou les deux) via n8n.
      * POST /workspaces/{workspaceId}/ai/improve
      */
-    public function improve(Request $request, string $workspaceId)
+    public function improve(Request $request, string $workspaceId, ?string $publicationId = null)
     {
-        Workspace::where('user_id', $request->user()->id)
+        $publicationId = $publicationId ?? $request->route('publicationId') ?? $request->route('id');
+
+        // 1. التثبت من الـ Workspace والـ BrandProfile
+        $workspace = Workspace::where('user_id', $request->user()->id)
+            ->with('brandProfile')
             ->findOrFail($workspaceId);
 
+        // 2. Validation ديال البيانات الجاية من الفرونت إند
         $validated = $request->validate([
-            'text'        => ['required', 'string', 'max:5000'],
-            'instruction' => ['nullable', 'string', 'max:500'],
-            'platform'    => ['nullable', 'string', 'in:facebook,instagram,twitter,linkedin,tiktok,youtube,pinterest'],
+            'target'             => ['nullable', 'string', 'in:caption,image,both'],
+            'custom_instruction' => ['nullable', 'string', 'max:1000'],
+            'instruction'        => ['nullable', 'string', 'max:1000'], // Fallback
+            'current_title'      => ['nullable', 'string', 'max:255'],
+            'current_content'    => ['nullable', 'string', 'max:5000'],
+            'text'               => ['nullable', 'string', 'max:5000'], // Fallback
+            'current_image_url'  => ['nullable', 'string'],
+            'platform'           => ['nullable', 'string', 'in:facebook,instagram,twitter,linkedin,tiktok,youtube,pinterest'],
         ]);
 
         $n8nWebhookUrl = config('services.n8n.improve_url');
@@ -330,20 +340,42 @@ class AiController extends Controller
             return response()->json(['message' => 'Le service d\'amélioration est temporairement indisponible.'], 503);
         }
 
-        $authHeaderName = config('services.n8n.auth_header', 'X-N8N-Secret');
+        $authHeaderName = config('services.n8n.auth_header', 'X-SocialLink-Secret');
         $authHeaderValue = config('services.n8n.auth_value');
         $headers = [];
         if ($authHeaderName && $authHeaderValue) {
             $headers[$authHeaderName] = $authHeaderValue;
         }
 
-        $response = Http::timeout(120)->withHeaders($headers)->post($n8nWebhookUrl, [
-            'workspace_id' => $workspaceId,
-            ...$validated,
-        ]);
+        // 3. تجهيز الـ Brand Context والـ Payload المطابق لـ n8n
+        $bp = $workspace->brandProfile;
+        $target = strtolower(trim($validated['target'] ?? 'both'));
+        $instruction = $validated['custom_instruction'] ?? $validated['instruction'] ?? '';
+        $content = $validated['current_content'] ?? $validated['text'] ?? '';
+
+        $payload = [
+            'workspace_id'       => $workspace->id,
+            'target'             => $target,
+            'custom_instruction' => $instruction,
+            'current_title'      => $validated['current_title'] ?? '',
+            'current_content'    => $content,
+            'current_image_url'  => $validated['current_image_url'] ?? '',
+            'platform'           => $validated['platform'] ?? null,
+            'brand_name'         => $bp?->brand_name ?? '',
+            'brand_tone'         => $bp?->brand_tone ?? '',
+            'language'           => $bp?->language ?? 'fr',
+        ];
+
+        try {
+            $response = Http::timeout(120)->withHeaders($headers)->post($n8nWebhookUrl, $payload);
+        } catch (\Exception $e) {
+            Log::error('AiController::improve: HTTP exception', ['message' => $e->getMessage()]);
+            return response()->json([
+                'message' => 'Impossible de contacter le service n8n: ' . $e->getMessage(),
+            ], 503);
+        }
 
         if ($response->failed()) {
-            // Fix #8: Log the raw error internally — never expose n8n internals to the client
             Log::error('AiController::improve: n8n request failed.', [
                 'workspace_id' => $workspaceId,
                 'status'       => $response->status(),
@@ -355,12 +387,87 @@ class AiController extends Controller
             ], 502);
         }
 
+        $responseData = $response->json();
+
+        // 4. Normalization ديال الـ Response الجاية من n8n
+        if (is_array($responseData) && isset($responseData[0]) && is_array($responseData[0])) {
+            $responseData = $responseData[0];
+        }
+
+        if (isset($responseData['posts']) && is_array($responseData['posts']) && !empty($responseData['posts'])) {
+            $responseData = $responseData['posts'][0];
+        }
+
+        // استخراج رابط الصورة بغض النظر على التسمية المرجعة من n8n
+        $imageUrl = $responseData['image_url'] 
+                 ?? $responseData['imageUrl'] 
+                 ?? ($responseData['media_urls'][0] ?? null);
+
+        $title = $responseData['title'] ?? $validated['current_title'] ?? null;
+        $improvedContent = $responseData['content'] 
+                        ?? $responseData['improved_caption'] 
+                        ?? $responseData['text'] 
+                        ?? $content;
+
+        $publication = null;
+
+        if ($publicationId) {
+            $publication = Publication::query()
+                ->where('workspace_id', $workspaceId)
+                ->find($publicationId);
+
+            if ($publication) {
+                $publication->update([
+                    'title' => $title ?? $publication->title,
+                    'body' => $improvedContent,
+                    'media_urls' => $imageUrl ? [$imageUrl] : ($publication->media_urls ?? []),
+                ]);
+
+                $publication = $publication->fresh();
+            }
+        }
+
+        $publicationPayload = $publication
+            ? [
+                'id' => $publication->id,
+                'workspace_id' => $publication->workspace_id,
+                'title' => $publication->title,
+                'body' => $publication->body,
+                'content' => $publication->content,
+                'media_urls' => $publication->media_urls,
+                'image_url' => $publication->image_url,
+                'platform' => $publication->platform,
+                'status' => $publication->status,
+            ]
+            : [
+                'id' => $publicationId ? (int) $publicationId : null,
+                'workspace_id' => (int) $workspaceId,
+                'title' => $title,
+                'body' => $improvedContent,
+                'content' => $improvedContent,
+                'media_urls' => $imageUrl ? [$imageUrl] : [],
+                'image_url' => $imageUrl,
+                'platform' => $validated['platform'] ?? null,
+                'status' => 'draft',
+            ];
+
+        // 5. إرجاع الـ JSON النهائي للفرونت إند
         return response()->json([
-            'message'  => 'Texte amélioré avec succès',
-            'improved' => $response->json(),
+            'success'    => true,
+            'message'    => 'Contenu amélioré avec succès',
+            'improved'   => $responseData,
+            'title'      => $title,
+            'content'    => $improvedContent,
+            'image_url'  => $imageUrl,
+            'publication' => $publicationPayload,
+            'post'       => $publicationPayload,
+            'improvements' => [
+                'title' => $title,
+                'content' => $improvedContent,
+                'image_url' => $imageUrl,
+            ],
         ]);
     }
-
     /**
      * Recevoir un callback webhook depuis n8n après publication d'un post.
      * POST /n8n/webhook  — route publique, sécurisée par secret header
